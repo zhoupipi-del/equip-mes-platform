@@ -513,10 +513,16 @@ def load_snapshot(db: Session, today: date | None = None, pin_override: dict[int
     locked = [(r.order_id, r.material_id, D(r.qty), r.id)
               for r in db.scalars(select(Reservation).where(Reservation.locked.is_(True))).all()]
     active_ids = {o.id for o in orders}
+    frozen_setting = db.get(Setting, "kitting_freeze_enabled") if "Setting" in globals() else None
+    freeze_on = True
+    if frozen_setting is None:
+        from ..models import Setting as _Setting
+        s_row = db.get(_Setting, "kitting_freeze_enabled")
+        freeze_on = (s_row.value != "0") if s_row else True
     frozen = [(r.order_id, r.material_id, D(r.qty))
               for r in db.scalars(select(Reservation).where(Reservation.locked.is_(False),
                                                             Reservation.source_type == "STOCK")).all()
-              if r.order_id in active_ids]
+              if r.order_id in active_ids] if freeze_on else []
     prod = _load_prod_demands(db, boms, today, {o.id: o.sort_key for o in orders})
     return Snapshot(today, settings.kit_buffer_days, orders, boms, lead, dict(on_hand), dict(incoming), issued, locked, frozen, prod)
 

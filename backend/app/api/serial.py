@@ -103,10 +103,15 @@ def po(db: Session, p: PurchaseOrder, with_lines: bool = True) -> dict:
 
 
 def wo(w: WorkOrder) -> dict:
+    ops = getattr(w, "operations", []) or []
+    done_ops = sum(1 for op in ops if op.status == "DONE")
     return {**pick(w, "id", "wo_no", "material_id", "qty", "done_qty", "planned_start", "planned_finish", "status",
                    "source_mode", "order_id", "owner", "remark"),
             "code": w.material.code, "name": w.material.name, "drawing_no": w.material.drawing_no,
-            "order_no": w.order.order_no if getattr(w, "order", None) else ""}
+            "order_no": w.order.order_no if getattr(w, "order", None) else "",
+            "op_progress": f"{done_ops}/{len(ops)}" if ops else "0/0",
+            "operations": [pick(op, "id", "seq", "op_code", "op_name", "workstation", "std_hours", "actual_hours",
+                                "done_qty", "status", "worker", "started_at", "completed_at", "remark") for op in ops]}
 
 
 def outsource(o: OutsourceOrder) -> dict:

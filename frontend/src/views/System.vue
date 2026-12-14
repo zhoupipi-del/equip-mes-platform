@@ -68,6 +68,39 @@
         </div>
       </el-tab-pane>
 
+      <el-tab-pane label="平台配置与ERP连接器" name="platform" v-if="isAdmin">
+        <p class="small muted">将系统作为通用制造协同平台交付给不同装备企业时，可一键切换行业预设包、配置齐套防抖与图纸准入策略，并导出用友 U8 / 金蝶标准出入库凭证。</p>
+        <el-form label-width="140px" style="max-width: 640px">
+          <el-form-item label="企业名称"><el-input v-model="plat.tenant_company" /></el-form-item>
+          <el-form-item label="行业预设模板">
+            <el-select v-model="plat.industry_preset" style="width: 100%" @change="applyPreset">
+              <el-option v-for="p in plat.presets || []" :key="p.code" :value="p.code" :label="p.name" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="预占冻结防抖"><el-switch v-model="platFreeze" active-text="开启（已分配库存冻结）" inactive-text="关闭（全动态按优先级重排）" /></el-form-item>
+          <el-form-item label="受控图纸强准入"><el-switch v-model="platDwg" active-text="开启（开工前强制确认图纸）" inactive-text="关闭" /></el-form-item>
+          <el-form-item label="外部财务 ERP 连接器">
+            <el-select v-model="plat.erp_connector_type" style="width: 240px">
+              <el-option value="YONYOU_U8" label="用友 U8+ (RdRecord)" />
+              <el-option value="YONYOU_U9" label="用友 U9 Cloud" />
+              <el-option value="KINGDEE_K3" label="金蝶云星空 (K/3 Cloud)" />
+              <el-option value="STANDALONE" label="独立运行模式" />
+            </el-select>
+          </el-form-item>
+          <el-form-item><el-button type="primary" size="small" @click="savePlat">保存平台策略</el-button><el-button size="small" @click="loadVouchers">预览 ERP 同步凭证</el-button></el-form-item>
+        </el-form>
+        <el-table v-if="vouchers.length" :data="vouchers" size="small" max-height="280">
+          <el-table-column prop="voucher_no" label="凭证号" width="110" />
+          <el-table-column prop="voucher_name" label="ERP单据类型" width="140" />
+          <el-table-column prop="biz_date" label="日期" width="100" />
+          <el-table-column prop="warehouse_name" label="仓库" width="100" />
+          <el-table-column prop="material_code" label="物料编码" width="120" />
+          <el-table-column prop="material_name" label="名称" min-width="140" />
+          <el-table-column prop="qty" label="数量" width="80" align="right" />
+          <el-table-column prop="amount" label="金额(¥)" width="100" align="right" />
+        </el-table>
+      </el-tab-pane>
+
       <el-tab-pane label="操作日志" name="audit">
         <el-table :data="audit.items" size="small">
           <el-table-column label="时间" width="150"><template #default="{ row }">{{ dt(row.created_at) }}</template></el-table-column>
@@ -138,6 +171,10 @@ async function doImport(k, dry) {
   if (r.committed) ElMessage.success(`${k.label}已导入`)
 }
 const auditPage = ref(1)
+const plat = ref({})
+const platFreeze = ref(true)
+const platDwg = ref(true)
+const vouchers = ref([])
 
 async function loadUsers() { users.value = await get('/users') }
 async function loadKeys() { keys.value = await get('/api-keys') }
@@ -145,8 +182,32 @@ async function loadAi() {
   ai.value = await get('/ai/config'); aiOn.value = ai.value.enabled; ai.value.ai_base_url = ai.value.base_url; ai.value.ai_model = ai.value.model; ai.value.ai_api_key = ''
   aiLogs.value = await get('/ai/logs')
 }
+async function loadPlat() {
+  plat.value = await get('/platform/config')
+  platFreeze.value = plat.value.kitting_freeze_enabled !== '0'
+  platDwg.value = plat.value.enforce_drawing_confirm !== '0'
+}
+async function applyPreset(code) {
+  plat.value = await put('/platform/config', { apply_preset: code })
+  platFreeze.value = plat.value.kitting_freeze_enabled !== '0'
+  platDwg.value = plat.value.enforce_drawing_confirm !== '0'
+  ElMessage.success('已应用行业预设模板并重算齐套')
+}
+async function savePlat() {
+  plat.value = await put('/platform/config', {
+    tenant_company: plat.value.tenant_company,
+    industry_preset: plat.value.industry_preset,
+    kitting_freeze_enabled: platFreeze.value ? '1' : '0',
+    enforce_drawing_confirm: platDwg.value ? '1' : '0',
+    erp_connector_type: plat.value.erp_connector_type,
+  })
+  ElMessage.success('平台策略已保存并生效')
+}
+async function loadVouchers() {
+  vouchers.value = (await get('/platform/erp-vouchers', { limit: 50 })).vouchers
+}
 async function loadAudit() { audit.value = await get('/audit', { page_no: auditPage.value }) }
-watch(tab, (t) => { if (t === 'api') loadKeys(); if (t === 'ai') loadAi(); if (t === 'audit') loadAudit() })
+watch(tab, (t) => { if (t === 'api') loadKeys(); if (t === 'ai') loadAi(); if (t === 'platform') loadPlat(); if (t === 'audit') loadAudit() })
 
 const uOpen = ref(false)
 const uf = ref({})

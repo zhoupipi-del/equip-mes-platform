@@ -91,6 +91,8 @@ def create_wo(db: Session, user: User, data: dict) -> WorkOrder:
     w.bom_snapshot = freeze_bom(db, m.id, w.order_id)
     db.add(w)
     db.flush()
+    from .platform import init_wo_operations
+    init_wo_operations(db, w.id, data.get("operations"))
     audit(db, user.id, "CREATE", "WorkOrder", w.id, data)
     return w
 

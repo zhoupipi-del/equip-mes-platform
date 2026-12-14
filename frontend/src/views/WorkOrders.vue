@@ -21,9 +21,11 @@
           </template>
         </el-table-column>
         <el-table-column prop="owner" label="负责" width="90" />
+        <el-table-column prop="op_progress" label="工序进度" width="86"><template #default="{ row }"><el-button link size="small" type="primary" @click="openOps(row)">{{ row.op_progress || '工序卡' }}</el-button></template></el-table-column>
         <el-table-column label="状态" width="86"><template #default="{ row }"><StatusTag :map="WO_STATUS" :value="row.status" /></template></el-table-column>
-        <el-table-column width="170">
+        <el-table-column width="210">
           <template #default="{ row }">
+            <el-button link size="small" @click="openOps(row)">流转卡</el-button>
             <el-button v-if="row.status === 'PLANNED' && auth.can('WORKSHOP', 'PLANNER')" link size="small" type="primary" @click="startIt(row)">开工</el-button>
             <el-button v-if="['PLANNED', 'STARTED'].includes(row.status) && auth.can('WAREHOUSE', 'WORKSHOP')" link size="small" @click="pickRaw(row)">领原料</el-button>
             <el-button v-if="row.status === 'STARTED' && auth.can('WORKSHOP')" link size="small" type="primary" @click="report(row)">报工</el-button>
@@ -32,6 +34,34 @@
         </el-table-column>
       </el-table>
     </div>
+
+    <el-dialog v-model="opsOpen" :title="card ? card.title : '车间工序流转卡'" width="760px">
+      <div v-if="card" class="traveler">
+        <div class="tv-head">
+          <div>
+            <div><b>任务单号：</b><span class="no">{{ card.no }}</span>　<b>来源：</b>{{ card.order_no }}</div>
+            <div><b>加工物料：</b>{{ card.material }}　<b>图号：</b><span class="no">{{ card.drawing_no || '—' }}</span></div>
+            <div><b>计划/完工：</b><span class="num">{{ num(card.done_qty) }} / {{ num(card.qty) }}</span>　<b>条码标识：</b><code>{{ card.barcode }}</code></div>
+          </div>
+          <el-button size="small" @click="printCard">打印流转卡</el-button>
+        </div>
+        <el-alert v-if="card.hold_alert" type="error" :closable="false" title="警告：该单据关联图纸存在重大安全/质量变更暂停（Hold），严禁继续加工！" style="margin: 10px 0" />
+        <el-table :data="card.operations" size="small" style="margin-top: 10px">
+          <el-table-column prop="seq" label="工序号" width="68" />
+          <el-table-column prop="op_code" label="编码" width="76" />
+          <el-table-column prop="op_name" label="工序名称" min-width="150" />
+          <el-table-column prop="workstation" label="工位/机台" width="120" />
+          <el-table-column label="定额/实耗(h)" width="110" align="right"><template #default="{ row }"><span class="num">{{ num(row.std_hours) }} / {{ num(row.actual_hours) }}</span></template></el-table-column>
+          <el-table-column label="状态" width="84"><template #default="{ row }"><el-tag size="small" :type="row.status === 'DONE' ? 'success' : row.status === 'WORKING' ? 'warning' : 'info'">{{ { PENDING: '待加工', WORKING: '加工中', DONE: '已完工' }[row.status] }}</el-tag></template></el-table-column>
+          <el-table-column width="130" v-if="auth.can('WORKSHOP', 'PLANNER')">
+            <template #default="{ row }">
+              <el-button v-if="row.status === 'PENDING'" link size="small" type="primary" @click="opAct(row, 'start')">开工</el-button>
+              <el-button v-if="row.status !== 'DONE'" link size="small" type="success" @click="opAct(row, 'complete')">报工</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-dialog>
 
     <el-dialog v-model="open" title="新建自制任务" width="460px">
       <el-form label-width="80px">
@@ -108,6 +138,23 @@ async function report(row) {
   load()
 }
 async function cancel(row) { await post(`/work-orders/${row.id}/cancel`); load() }
+const opsOpen = ref(false)
+const card = ref(null)
+async function openOps(row) {
+  card.value = await get(`/platform/traveler/WO/${row.id}`)
+  opsOpen.value = true
+}
+async function opAct(op, action) {
+  let hours = op.std_hours
+  if (action === 'complete') {
+    const { value } = await ElMessageBox.prompt('输入实际工时（小时）', `工序报工：${op.op_name}`, { inputValue: String(op.std_hours || 2) })
+    hours = Number(value || 0)
+  }
+  await post(`/work-order-ops/${op.id}/report`, { action, done_qty: card.value.qty, actual_hours: hours })
+  card.value = await get(`/platform/traveler/WO/${card.value.id}`)
+  load()
+}
+function printCard() { window.print() }
 onMounted(async () => {
   orderOpts.value = await get('/orders/options')
   await load()

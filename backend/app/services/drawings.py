@@ -276,6 +276,10 @@ def assert_confirmed(db: Session, ref_type: str, ref_id: int) -> None:
     if held:
         lst = "、".join(f"{r['drawing_no']}({r['version']})：{r['hold_reason']}" for r in held[:5])
         raise BizError(f"图纸重大变更，该单据已被强制暂停，需技术裁定后才能继续：{lst}", data={"held": held})
+    from ..models import Setting
+    gate_row = db.get(Setting, "enforce_drawing_confirm")
+    if gate_row and gate_row.value == "0":
+        return
     missing = [r for r in reqs if r.get("missing")]
     if missing:
         lst = "、".join(f"{r['drawing_no']}（{r['material']}）" for r in missing[:8])

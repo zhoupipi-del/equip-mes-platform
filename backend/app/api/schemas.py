@@ -388,3 +388,23 @@ class ResolveHoldIn(BaseModel):
     ref_id: int
     drawing_id: int
     reason: str = Field(min_length=1, max_length=300)
+
+
+class OrderBomLineIn(BaseModel):
+    material_id: int
+    qty_per: Decimal = Field(gt=0)
+    scrap_rate: Decimal = Decimal(0)
+
+
+class OrderBomCustomizeIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=300)
+    lines: list[OrderBomLineIn]
+
+
+class WoOpReportIn(BaseModel):
+    action: str = Field(pattern="^(start|complete)$")
+    done_qty: Optional[Decimal] = None
+    actual_hours: Optional[Decimal] = None
+    worker: str = ""
+    remark: str = ""
+

@@ -135,6 +135,45 @@
         </el-table>
         <router-link to="/shipments" class="small">去发货计划处理审批</router-link>
       </el-tab-pane>
+
+      <el-tab-pane label="非标专属 BOM 派生" name="custom_bom" v-if="auth.can('TECH', 'PLANNER')">
+        <p class="muted small">在标准机型 BOM 基础上，针对本订单直接增删改非标定制子件（EBOM → 订单专属 BOM），保存后立即更新本订单冻结快照并重算齐套，不影响标准机型主 BOM。</p>
+        <el-table :data="customLines" size="small">
+          <el-table-column label="子件物料" min-width="240">
+            <template #default="{ row }"><MaterialSelect v-model="row.material_id" /></template>
+          </el-table-column>
+          <el-table-column label="单台用量" width="140">
+            <template #default="{ row }"><el-input-number v-model="row.qty_per" :min="0.0001" size="small" /></template>
+          </el-table-column>
+          <el-table-column width="70">
+            <template #default="{ $index }"><el-button link type="danger" @click="customLines.splice($index, 1)">移除</el-button></template>
+          </el-table-column>
+        </el-table>
+        <div class="toolbar" style="margin-top: 10px">
+          <el-button size="small" @click="customLines.push({ material_id: null, qty_per: 1, scrap_rate: 0 })">+ 添加非标子件</el-button>
+          <el-input v-model="customReason" placeholder="填写非标定制/技改原因（必填）" size="small" style="width: 280px" />
+          <el-button size="small" type="primary" :disabled="!customReason" @click="saveCustomBom">保存订单专属 BOM 并重算</el-button>
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="单机成本核算" name="cost" v-if="auth.can('MANAGER', 'PLANNER', 'BUYER')">
+        <div v-if="costData" style="margin-bottom: 12px" class="facts">
+          <div><span>BOM 标准材料预算</span><b class="num">¥{{ num(costData.budget_material_cost, 2) }}</b></div>
+          <div><span>已领材料实际成本</span><b class="num">¥{{ num(costData.actual_material_cost, 2) }}</b></div>
+          <div><span>关联外协加工费用</span><b class="num">¥{{ num(costData.outsource_cost, 2) }}</b></div>
+          <div><span>当前累计总成本</span><b class="num">¥{{ num(costData.total_actual_cost, 2) }}</b></div>
+          <div><span>成本偏差（实耗-预算）</span><b class="num" :class="{ short: costData.variance > 0, ok: costData.variance <= 0 }">¥{{ num(costData.variance, 2) }}</b></div>
+          <div><span>自制工序工时（实/定）</span><b class="num">{{ num(costData.work_hours.actual_hours) }} / {{ num(costData.work_hours.std_hours) }} h</b></div>
+        </div>
+        <el-table v-if="costData" :data="costData.lines" size="small">
+          <el-table-column label="物料" min-width="200"><template #default="{ row }"><span class="no">{{ row.code }}</span> {{ row.name }}</template></el-table-column>
+          <el-table-column label="需求/已领" width="110" align="right"><template #default="{ row }"><span class="num">{{ num(row.required_qty) }} / {{ num(row.issued_qty) }}</span></template></el-table-column>
+          <el-table-column label="参考单价" width="110" align="right"><template #default="{ row }"><span class="num">¥{{ num(row.unit_price, 2) }}</span></template></el-table-column>
+          <el-table-column label="标准预算" width="120" align="right"><template #default="{ row }"><span class="num">¥{{ num(row.budget_cost, 2) }}</span></template></el-table-column>
+          <el-table-column label="实际发生" width="120" align="right"><template #default="{ row }"><span class="num">¥{{ num(row.actual_cost, 2) }}</span></template></el-table-column>
+          <el-table-column label="偏差" width="110" align="right"><template #default="{ row }"><b class="num" :class="{ short: row.variance > 0 }">{{ row.variance > 0 ? '+' : '' }}{{ num(row.variance, 2) }}</b></template></el-table-column>
+        </el-table>
+      </el-tab-pane>
     </el-tabs>
 
     <el-dialog v-model="lockOpen" title="锁定库存给本订单" width="440px">
@@ -189,12 +228,13 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { get, post, put } from '../api'
 import { useAuth, useTabs } from '../store'
 import KitStrip from '../components/KitStrip.vue'
+import MaterialSelect from '../components/MaterialSelect.vue'
 import StatusTag from '../components/StatusTag.vue'
 import { MAT_TYPE, ORDER_STATUS, PRIORITY, SHIP_STATUS, SOURCE_LABEL, day, dt, num, pct, relDay, today } from '../utils'
 
@@ -308,6 +348,29 @@ async function saveShip() {
   ElMessage.success('发货计划已建，请提交审批')
   tab.value = 'ship'
   load()
+}
+const customLines = ref([])
+const customReason = ref('')
+const costData = ref(null)
+watch(tab, async (t) => {
+  if (t === 'custom_bom' && o.value) {
+    customLines.value = o.value.kit_lines.filter((k) => k.level === 1).map((k) => ({
+      material_id: k.material_id,
+      qty_per: Number(k.required + k.issued) / Number(o.value.qty || 1),
+      scrap_rate: 0,
+    }))
+  }
+  if (t === 'cost') {
+    costData.value = await get(`/orders/${id}/cost-analysis`)
+  }
+})
+async function saveCustomBom() {
+  const valid = customLines.value.filter((x) => x.material_id && x.qty_per > 0)
+  await post(`/orders/${id}/customize-bom`, { reason: customReason.value, lines: valid })
+  ElMessage.success('订单专属 BOM 已派生并重算齐套')
+  customReason.value = ''
+  tab.value = 'kit'
+  await load()
 }
 onMounted(load)
 onActivated(load)

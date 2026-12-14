@@ -313,6 +313,24 @@ def cancel_wo(wid: int, db: Session = Depends(get_db), u: User = Depends(require
     return serial.wo(w)
 
 
+@router.get("/work-orders/{wid}/operations")
+def wo_operations(wid: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import init_wo_operations
+    init_wo_operations(db, wid)
+    db.commit()
+    w = get_or_404(db, WorkOrder, wid, "自制任务")
+    return serial.wo(w)["operations"]
+
+
+@router.post("/work-order-ops/{op_id}/report")
+def wo_op_report(op_id: int, body: S.WoOpReportIn, db: Session = Depends(get_db),
+                 u: User = Depends(require(Role.WORKSHOP, Role.PLANNER))):
+    from ..services.platform import report_wo_operation
+    op = report_wo_operation(db, u, op_id, body.action, body.done_qty, body.actual_hours, body.worker, body.remark)
+    db.commit()
+    return serial.wo(op.work_order)
+
+
 # ---------------------------------------------------------------- 外协
 @router.get("/outsource")
 def outsource_list(status: str = "", page_no: int = 1, size: int = 50, db: Session = Depends(get_db),

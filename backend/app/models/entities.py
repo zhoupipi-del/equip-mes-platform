@@ -467,6 +467,29 @@ class WorkOrder(Base, TimestampMixin):
     bom_snapshot: Mapped[Optional[str]] = mapped_column(Text)  # 建单时冻结的批准 BOM（JSON [[子件, 含损耗用量]]）：领料/报工/需求都读它
     material: Mapped[Material] = relationship()
     order: Mapped[Optional[SalesOrder]] = relationship(foreign_keys=[order_id])
+    operations: Mapped[list["WorkOrderOperation"]] = relationship(
+        back_populates="work_order", cascade="all, delete-orphan", order_by="WorkOrderOperation.seq"
+    )
+
+
+class WorkOrderOperation(Base, TimestampMixin):
+    """自制件工序级流转与报工（借鉴开源 MES 工艺路线与流转卡模型）。"""
+    __tablename__ = "mf_work_order_op"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    work_order_id: Mapped[int] = mapped_column(ForeignKey("mf_work_order.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=10)
+    op_code: Mapped[str] = mapped_column(String(30), default="")
+    op_name: Mapped[str] = mapped_column(String(80))
+    workstation: Mapped[str] = mapped_column(String(60), default="")
+    std_hours: Mapped[Decimal] = mapped_column(QTY, default=ZERO)
+    actual_hours: Mapped[Decimal] = mapped_column(QTY, default=ZERO)
+    done_qty: Mapped[Decimal] = mapped_column(QTY, default=ZERO)
+    status: Mapped[str] = mapped_column(String(12), default="PENDING")  # PENDING / WORKING / DONE
+    worker: Mapped[str] = mapped_column(String(50), default="")
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    remark: Mapped[str] = mapped_column(String(200), default="")
+    work_order: Mapped[WorkOrder] = relationship(back_populates="operations")
 
 
 class OutsourceOrder(Base, TimestampMixin):

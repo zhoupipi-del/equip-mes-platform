@@ -21,7 +21,7 @@
         <div class="dh">
           <h2 style="margin: 0">{{ b.material }}　{{ b.version }}</h2>
           <div class="toolbar">
-            <el-radio-group v-model="view" size="small"><el-radio-button value="edit">单层</el-radio-button><el-radio-button value="tree">多级展开</el-radio-button></el-radio-group>
+            <el-radio-group v-model="view" size="small"><el-radio-button value="edit">单层</el-radio-button><el-radio-button value="tree">多级展开</el-radio-button><el-radio-button value="diff">ECN 版本对比</el-radio-button></el-radio-group>
             <template v-if="auth.can('TECH')">
               <el-button size="small" @click="copy">复制为新版本</el-button>
               <el-button v-if="b.status === 'DRAFT'" size="small" type="primary" @click="save">保存</el-button>
@@ -43,13 +43,40 @@
           </el-table>
           <el-button v-if="b.status === 'DRAFT'" size="small" style="margin-top: 8px" @click="b.lines.push({ child_id: null, qty_per: 1, scrap_rate: 0, seq: (b.lines.length + 1) * 10 })">加子件</el-button>
         </template>
-        <template v-else>
+        <template v-else-if="view === 'tree'">
           <div class="toolbar" style="margin-bottom: 8px"><span class="small">按</span><el-input-number v-model="treeQty" :min="1" size="small" @change="loadTree" /><span class="small">台展开</span></div>
           <el-table :data="tree" row-key="id" default-expand-all size="small">
             <el-table-column label="物料" min-width="240"><template #default="{ row }"><span class="no">{{ row.code }}</span> {{ row.name }}</template></el-table-column>
             <el-table-column label="类型" width="56"><template #default="{ row }">{{ MAT_TYPE[row.type] }}</template></el-table-column>
             <el-table-column label="图号" width="140"><template #default="{ row }"><span class="no small">{{ row.drawing_no }}</span></template></el-table-column>
             <el-table-column label="总需求" width="100" align="right"><template #default="{ row }"><span class="num">{{ num(row.total, 3) }}</span> {{ row.unit }}</template></el-table-column>
+          </el-table>
+        </template>
+        <template v-else>
+          <div class="toolbar" style="margin-bottom: 10px">
+            <span class="small">对比目标 BOM：</span>
+            <el-select v-model="diffTargetId" filterable size="small" style="width: 260px" placeholder="选择要对比的 BOM 版本" @change="loadDiff">
+              <el-option v-for="x in list" :key="x.id" :value="x.id" :label="`${x.material} (${x.version})`" />
+            </el-select>
+            <template v-if="diffRes">
+              <el-tag size="small" type="success">新增 {{ diffRes.summary.added }}</el-tag>
+              <el-tag size="small" type="danger">移除 {{ diffRes.summary.removed }}</el-tag>
+              <el-tag size="small" type="warning">用量变更 {{ diffRes.summary.modified }}</el-tag>
+            </template>
+          </div>
+          <el-table v-if="diffRes" :data="diffRes.all_lines" size="small">
+            <el-table-column label="变更" width="88">
+              <template #default="{ row }">
+                <el-tag size="small" :type="{ ADDED: 'success', REMOVED: 'danger', MODIFIED: 'warning', UNCHANGED: 'info' }[row.change]">
+                  {{ { ADDED: '+ 新增', REMOVED: '- 移除', MODIFIED: 'Δ 修改', UNCHANGED: '不变' }[row.change] }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="子件" min-width="210"><template #default="{ row }"><span class="no">{{ row.code }}</span> {{ row.name }}</template></el-table-column>
+            <el-table-column label="图号" width="130"><template #default="{ row }"><span class="no small">{{ row.drawing_no }}</span></template></el-table-column>
+            <el-table-column label="基准用量" width="90" align="right"><template #default="{ row }"><span class="num">{{ num(row.before_qty, 4) }}</span></template></el-table-column>
+            <el-table-column label="目标用量" width="90" align="right"><template #default="{ row }"><span class="num">{{ num(row.after_qty, 4) }}</span></template></el-table-column>
+            <el-table-column label="差异" width="90" align="right"><template #default="{ row }"><b class="num" :class="{ short: row.delta_qty > 0, ok: row.delta_qty < 0 }">{{ row.delta_qty > 0 ? '+' : '' }}{{ num(row.delta_qty, 4) }}</b></template></el-table-column>
           </el-table>
         </template>
       </div>
@@ -82,10 +109,25 @@ const b = ref(null)
 const view = ref('edit')
 const tree = ref([])
 const treeQty = ref(1)
+const diffTargetId = ref(null)
+const diffRes = ref(null)
 async function load() { list.value = await get('/boms', { keyword: kw.value }) }
-async function pick(row) { if (row) { b.value = await get(`/boms/${row.id}`); if (view.value === 'tree') loadTree() } }
+async function pick(row) {
+  if (row) {
+    b.value = await get(`/boms/${row.id}`)
+    if (view.value === 'tree') loadTree()
+    if (view.value === 'diff') { diffTargetId.value = diffTargetId.value || row.id; loadDiff() }
+  }
+}
 async function loadTree() { tree.value = await get(`/boms/${b.value.id}/tree`, { qty: treeQty.value }) }
-watch(view, (v) => v === 'tree' && b.value && loadTree())
+async function loadDiff() {
+  if (!b.value || !diffTargetId.value) return
+  diffRes.value = await get('/boms-compare', { base_id: b.value.id, target_id: diffTargetId.value })
+}
+watch(view, (v) => {
+  if (v === 'tree' && b.value) loadTree()
+  if (v === 'diff' && b.value) { diffTargetId.value = diffTargetId.value || b.value.id; loadDiff() }
+})
 const body = () => ({ material_id: b.value.material_id, version: b.value.version, is_mature: b.value.is_mature, remark: b.value.remark,
   lines: b.value.lines.filter((l) => l.child_id).map((l, i) => ({ child_id: l.child_id, qty_per: l.qty_per, scrap_rate: l.scrap_rate || 0, seq: (i + 1) * 10 })) })
 async function save() { b.value = await put(`/boms/${b.value.id}`, body()); ElMessage.success('已保存'); load() }

@@ -391,3 +391,10 @@ def activate_bom(bid: int, db: Session = Depends(get_db), u: User = Depends(requ
     audit(db, u.id, "ACTIVATE", "Bom", b.id, b.version)
     commit_recalc(db)
     return serial.bom(b)
+
+
+@router.get("/boms-compare")
+def boms_compare(base_id: int, target_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """BOM 多版本差异对比（ECN Diff）。"""
+    from ..services.platform import compare_boms
+    return compare_boms(db, base_id, target_id)

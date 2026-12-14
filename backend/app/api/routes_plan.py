@@ -317,6 +317,23 @@ def simulate(oid: int, db: Session = Depends(get_db), _: User = Depends(current_
     return kitting.simulate_pin(db, oid)
 
 
+@router.get("/orders/{oid}/cost-analysis")
+def order_cost(oid: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """单机材料与外协实时成本透视（BOM 标准预算 vs 实领批次成本 + 外协加工费）。"""
+    from ..services.platform import order_cost_analysis
+    return order_cost_analysis(db, oid)
+
+
+@router.post("/orders/{oid}/customize-bom")
+def order_customize_bom(oid: int, body: S.OrderBomCustomizeIn, db: Session = Depends(get_db),
+                        u: User = Depends(require(Role.TECH, Role.PLANNER))):
+    """非标订单专属 BOM 派生：在标准机型基础上增删改该单专属子件，不影响标准机型主 BOM。"""
+    from ..services.platform import customize_order_bom
+    res = customize_order_bom(db, u, oid, [x.model_dump() for x in body.lines], body.reason)
+    commit_recalc(db)
+    return res
+
+
 # ---------------------------------------------------------------- 调料申请（动他单已冻结的料：先预演、再审批）
 @router.post("/realloc/preview")
 def realloc_preview(body: S.ReallocPreviewIn, db: Session = Depends(get_db), _: User = Depends(current_user)):

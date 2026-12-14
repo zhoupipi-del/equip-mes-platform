@@ -387,6 +387,36 @@ def audit_logs(entity: str = "", entity_id: int | None = None, page_no: int = 1,
                            "user": serial.user_name(db, a.user_id)})
 
 
+# ---------------------------------------------------------------- 通用平台配置 / 一物一码流转卡 / ERP 连接器
+@router.get("/platform/config")
+def platform_cfg(db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import get_platform_config
+    return get_platform_config(db)
+
+
+@router.put("/platform/config")
+def platform_cfg_save(body: dict, db: Session = Depends(get_db), u: User = Depends(require(Role.ADMIN))):
+    from ..services.platform import save_platform_config
+    cfg = save_platform_config(db, u, body)
+    commit_recalc(db)
+    return cfg
+
+
+@router.get("/platform/traveler/{doc_type}/{doc_id}")
+def platform_traveler(doc_type: str, doc_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import traveler_card
+    card = traveler_card(db, doc_type, doc_id)
+    db.commit()
+    return card
+
+
+@router.get("/platform/erp-vouchers")
+def platform_erp_vouchers(date_from: date | None = None, date_to: date | None = None, limit: int = 200,
+                          db: Session = Depends(get_db), _: User = Depends(require(Role.ADMIN, Role.MANAGER, Role.WAREHOUSE))):
+    from ..services.platform import export_erp_vouchers
+    return export_erp_vouchers(db, date_from, date_to, limit)
+
+
 # ---------------------------------------------------------------- Excel 导入
 @router.get("/import/{kind}/template")
 def import_template(kind: str, _: User = Depends(current_user)):
@@ -464,3 +494,11 @@ def open_create_order(body: S.OrderIn, db: Session = Depends(get_db), key: ApiKe
 @open_router.get("/warehouses")
 def open_warehouses(db: Session = Depends(get_db), _=Depends(api_key_auth("read"))):
     return [serial.pick(w, "id", "code", "name", "purpose") for w in db.scalars(select(Warehouse)).all()]
+
+
+@open_router.get("/erp-vouchers")
+def open_erp_vouchers(date_from: date | None = None, date_to: date | None = None, limit: int = 200,
+                      db: Session = Depends(get_db), _=Depends(api_key_auth("read"))):
+    """供用友 U8/U9、金蝶云星空等财务 ERP 定时拉取标准出入库单据凭证。"""
+    from ..services.platform import export_erp_vouchers
+    return export_erp_vouchers(db, date_from, date_to, limit)

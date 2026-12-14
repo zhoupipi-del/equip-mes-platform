@@ -221,3 +221,70 @@ def test_pick_plan_reads_frozen_bom_snapshot():
         plan = pick_plan(db, o)
         assert plan and all(x["required"] > 0 for x in plan)
 
+
+def test_platform_presets_and_dynamic_kitting_switch(client, H):
+    cfg = client.get("/api/platform/config", headers=H["admin"]).json()
+    assert cfg["industry_preset"] == "HEAVY_MINING_ETO" and len(cfg["presets"]) == 3
+    res = client.put("/api/platform/config", headers=H["admin"],
+                     json={"apply_preset": "AGILE_EQUIPMENT_MTS"}).json()
+    assert res["kitting_freeze_enabled"] == "0" and res["enforce_drawing_confirm"] == "0"
+    # 恢复默认重工预设
+    res2 = client.put("/api/platform/config", headers=H["admin"],
+                      json={"apply_preset": "HEAVY_MINING_ETO"}).json()
+    assert res2["kitting_freeze_enabled"] == "1" and res2["enforce_drawing_confirm"] == "1"
+
+
+def test_bom_ecn_diff_and_nonstandard_order_bom_derivation(client, H):
+    boms = client.get("/api/boms", params={"keyword": "PYB900"}, headers=H["jishu"]).json()
+    b1 = client.get(f"/api/boms/{boms[0]['id']}", headers=H["jishu"]).json()
+    b2 = client.post(f"/api/boms/{b1['id']}/copy", params={"version": "V-ECN"}, headers=H["jishu"]).json()
+    new_lines = [
+        {"child_id": ln["child_id"], "qty_per": float(ln["qty_per"]) + (2 if i == 0 else 0),
+         "scrap_rate": float(ln["scrap_rate"]), "seq": (i + 1) * 10}
+        for i, ln in enumerate(b2["lines"][:-1])
+    ]
+    client.put(f"/api/boms/{b2['id']}", headers=H["jishu"], json={
+        "material_id": b2["material_id"], "version": "V-ECN", "is_mature": True, "remark": "ECN测试", "lines": new_lines
+    }).raise_for_status()
+    diff = client.get("/api/boms-compare", params={"base_id": b1["id"], "target_id": b2["id"]},
+                      headers=H["jishu"]).json()
+    assert diff["summary"]["modified"] == 1 and diff["summary"]["removed"] == 1
+
+    # 非标订单专属 BOM 派生：修改订单 BOM 快照而不污染标准 BOM
+    orders = client.get("/api/orders", params={"status": "RELEASED"}, headers=H["jihua"]).json()["items"]
+    oid = orders[0]["id"]
+    detail = client.get(f"/api/orders/{oid}", headers=H["jihua"]).json()
+    top_lines = [{"material_id": k["material_id"], "qty_per": float(k["required"] + k["issued"]) + (1 if idx == 0 else 0)}
+                 for idx, k in enumerate(detail["kit_lines"]) if k["level"] == 1]
+    r = client.post(f"/api/orders/{oid}/customize-bom", headers=H["jishu"], json={
+        "reason": "客户定制窄巷道加厚护板", "lines": top_lines
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["is_nonstandard"] is True
+
+
+def test_work_order_routing_operations_and_traveler_card(client, H):
+    wos = client.get("/api/work-orders", params={"status": "PLANNED,STARTED"}, headers=H["chejian"]).json()["items"]
+    assert wos and wos[0]["operations"]
+    wid = wos[0]["id"]
+    card = client.get(f"/api/platform/traveler/WO/{wid}", headers=H["chejian"]).json()
+    assert card["barcode"].startswith(f"BC:WO:{wid}:") and len(card["operations"]) >= 3
+    op_id = card["operations"][0]["id"]
+    r1 = client.post(f"/api/work-order-ops/{op_id}/report", headers=H["chejian"],
+                     json={"action": "start", "worker": "李焊工"})
+    assert r1.status_code == 200, r1.text
+    r2 = client.post(f"/api/work-order-ops/{op_id}/report", headers=H["chejian"],
+                     json={"action": "complete", "done_qty": 1, "actual_hours": 3.5, "worker": "李焊工"})
+    assert r2.status_code == 200, r2.text
+    assert any(op["id"] == op_id and op["status"] == "DONE" for op in r2.json()["operations"])
+
+
+def test_order_cost_analysis_and_erp_vouchers_connector(client, H):
+    orders = client.get("/api/orders", headers=H["zhuguan"]).json()["items"]
+    cost = client.get(f"/api/orders/{orders[0]['id']}/cost-analysis", headers=H["zhuguan"]).json()
+    assert cost["budget_material_cost"] > 0 and cost["lines"]
+    vouchers = client.get("/api/platform/erp-vouchers", params={"limit": 20}, headers=H["admin"]).json()
+    assert vouchers["erp_connector_type"] == "YONYOU_U8" and vouchers["count"] > 0
+    assert vouchers["vouchers"][0]["voucher_type"].startswith("RdRecord")
+
+
