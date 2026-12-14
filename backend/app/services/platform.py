@@ -501,3 +501,160 @@ def export_erp_vouchers(db: Session, date_from: date | None = None, date_to: dat
             "ref_doc": f"{t.ref_type}#{t.ref_id}" if t.ref_id else t.ref_type,
         })
     return {"erp_connector_type": erp_type, "count": len(vouchers), "vouchers": vouchers}
+
+
+# ------------------------------------------------------------------ 6. 车间扫码解析引擎（PDA / 手机 / 工位终端统一入口）
+
+def resolve_barcode(db: Session, code: str) -> dict:
+    """解析条码/单号（支持 BC:WO:1:WO... 标准条码，也支持直接输入 WO.../SO.../PK... 单号）。"""
+    raw = (code or "").strip().upper()
+    if not raw:
+        raise BizError("请扫描或输入条码/单号")
+    if raw.startswith("BC:"):
+        parts = raw.split(":")
+        if len(parts) >= 3 and parts[2].isdigit():
+            return traveler_card(db, parts[1], int(parts[2]))
+    wo = db.scalar(select(WorkOrder).where(WorkOrder.wo_no == raw))
+    if wo:
+        return traveler_card(db, "WO", wo.id)
+    so = db.scalar(select(SalesOrder).where(SalesOrder.order_no == raw))
+    if so:
+        return traveler_card(db, "SO", so.id)
+    pk = db.scalar(select(PickList).where(PickList.pick_no == raw))
+    if pk:
+        return traveler_card(db, "PK", pk.id)
+    raise BizError(f"未找到条码或单号对应的单据：{code}", 404)
+
+
+# ------------------------------------------------------------------ 7. 供应商门户：外协回厂交期回复 + 采购发运预告（ASN）
+
+def portal_outsource_lines(db: Session, supplier_id: int) -> list[dict]:
+    rows = db.scalars(
+        select(OutsourceOrder).where(
+            OutsourceOrder.supplier_id == supplier_id,
+            OutsourceOrder.status.in_(["SENT", "PARTIAL"]),
+        ).order_by(OutsourceOrder.expected_return, OutsourceOrder.id)
+    ).all()
+    return [
+        {
+            "id": o.id,
+            "os_no": o.os_no,
+            "code": o.material.code,
+            "name": o.material.name,
+            "drawing_no": o.drawing_no,
+            "qty": D(o.qty),
+            "arrived_qty": D(o.arrived_qty),
+            "open_qty": o.open_qty,
+            "sent_date": o.sent_date,
+            "expected_return": o.expected_return,
+            "supply_mode": o.supply_mode,
+            "remark": o.remark,
+        }
+        for o in rows if o.open_qty > 0
+    ]
+
+
+def portal_dispatch_notice(db: Session, supplier, line_id: int, ship_qty: Decimal,
+                           carrier_no: str = "", cert_no: str = "") -> dict:
+    """供应商在门户登记发货预告（车牌/物流单号 + 材质炉号），自动同步到采购行备注并触发仓库待收货预警。"""
+    ln = get_or_404(db, PurchaseOrderLine, line_id, "采购行")
+    if ln.po.supplier_id != supplier.id:
+        raise BizError("无权操作该订单", 403)
+    ship_qty = D(ship_qty)
+    if ship_qty <= 0 or ship_qty > ln.open_qty:
+        raise BizError(f"发货数量应在 0 ~ {ln.open_qty:g} 之间")
+    info = f"【已发运 {ship_qty:g}{ln.material.unit}】"
+    if carrier_no:
+        info += f" 物流/车牌:{carrier_no}"
+    if cert_no:
+        info += f" 材质/炉批号:{cert_no}"
+    ln.supplier_note = (info + " " + (ln.supplier_note or ""))[:300]
+    from .alerts import raise_alert
+    from ..models import Role
+    raise_alert(
+        db, "ASN_DISPATCH", f"ASN:{ln.id}:{date.today().isoformat()}",
+        f"供应商发运预告：{supplier.name} 发出 {ln.material.name} {ship_qty:g}{ln.material.unit}",
+        info, "INFO", Role.WAREHOUSE, "PO", ln.po_id
+    )
+    return {"ok": True, "note": ln.supplier_note}
+
+
+# ------------------------------------------------------------------ 8. 平台级制造运营与供应商绩效分析（Executive Analytics）
+
+def analytics_summary(db: Session) -> dict:
+    """多维度制造运营中心（对标 ERPNext / Odoo Manufacturing Analytics）：
+    1. 供应商准时率、合格率、采购额排行
+    2. 车间各班组/工位工序定额工时 vs 实耗工时效率
+    3. 在制整机订单预算成本 vs 实际成本总览
+    """
+    from . import purchase as pu_svc
+    suppliers = db.scalars(select(pu_svc.Supplier).where(pu_svc.Supplier.is_active.is_(True))).all()
+    sup_rows = []
+    for s in suppliers:
+        po_lines = db.scalars(
+            select(PurchaseOrderLine).join(PurchaseOrder).where(
+                PurchaseOrder.supplier_id == s.id, PurchaseOrder.status.in_(["APPROVED", "CLOSED"])
+            )
+        ).all()
+        arrivals = db.scalars(select(Arrival).where(Arrival.supplier_id == s.id, Arrival.status == "INSPECTED")).all()
+        total_amount = sum((D(l.qty) * D(l.price) for l in po_lines), ZERO)
+        on_time = sum(1 for l in po_lines if not l.promised_date or not l.need_date or l.promised_date <= l.need_date)
+        on_time_rate = round(on_time / len(po_lines), 4) if po_lines else 1.0
+        total_arr = sum((D(a.qty) for a in arrivals), ZERO)
+        qual_arr = sum((D(a.qualified_qty) for a in arrivals), ZERO)
+        pass_rate = round(float(qual_arr / total_arr), 4) if total_arr > 0 else 1.0
+        sup_rows.append({
+            "supplier_id": s.id,
+            "code": s.code,
+            "name": s.name,
+            "is_outsourcer": s.is_outsourcer,
+            "po_lines": len(po_lines),
+            "total_amount": float(total_amount.quantize(Decimal("0.01"))),
+            "on_time_rate": on_time_rate,
+            "quality_pass_rate": pass_rate,
+        })
+    sup_rows.sort(key=lambda x: x["total_amount"], reverse=True)
+
+    # 车间工位负荷与工序达成
+    ops = db.scalars(select(WorkOrderOperation)).all()
+    ws_map: dict[str, dict] = {}
+    for op in ops:
+        k = op.workstation or "未分配工位"
+        st = ws_map.setdefault(k, {"workstation": k, "total_ops": 0, "done_ops": 0, "std_hours": ZERO, "actual_hours": ZERO})
+        st["total_ops"] += 1
+        if op.status == "DONE":
+            st["done_ops"] += 1
+        st["std_hours"] += D(op.std_hours)
+        st["actual_hours"] += D(op.actual_hours)
+    workstations = [
+        {
+            **v,
+            "std_hours": float(v["std_hours"]),
+            "actual_hours": float(v["actual_hours"]),
+            "completion_rate": round(v["done_ops"] / v["total_ops"], 4) if v["total_ops"] else 0,
+        }
+        for v in ws_map.values()
+    ]
+
+    # 在制与已完工订单成本汇总
+    orders = db.scalars(select(SalesOrder).where(SalesOrder.status.in_(
+        [OrderStatus.RELEASED, OrderStatus.ASSEMBLING, OrderStatus.COMPLETED]))).all()
+    order_costs = [order_cost_analysis(db, o.id) for o in orders[:20]]
+    return {
+        "tenant": get_platform_config(db)["tenant_company"],
+        "supplier_scorecard": sup_rows,
+        "workstation_load": workstations,
+        "order_cost_overview": [
+            {
+                "order_id": c["order_id"],
+                "order_no": c["order_no"],
+                "customer": c["customer"],
+                "product": c["product"],
+                "budget_cost": float(c["budget_material_cost"]),
+                "actual_cost": float(c["total_actual_cost"]),
+                "variance": float(c["variance"]),
+            }
+            for c in order_costs
+        ],
+    }
+

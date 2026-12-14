@@ -230,12 +230,14 @@ def _portal_supplier(db: Session, token: str) -> Supplier:
 @router.get("/portal/{token}")
 def portal(token: str, db: Session = Depends(get_db)):
     s = _portal_supplier(db, token)
-    return {"supplier": s.name,
+    from ..services.platform import get_platform_config, portal_outsource_lines
+    return {"supplier": s.name, "company": get_platform_config(db)["tenant_company"],
             "lines": [{**serial.pick(x, "id", "line_no", "drawing_no", "qty", "need_date", "promised_date",
                                      "arrived_qty", "status", "supplier_note"),
                        "po_no": x.po.po_no, "order_date": x.po.order_date, "code": x.material.code,
                        "name": x.material.name, "spec": x.material.spec, "unit": x.material.unit,
-                       "open_qty": x.open_qty} for x in pu.portal_lines(db, s)]}
+                       "open_qty": x.open_qty} for x in pu.portal_lines(db, s)],
+            "outsource_lines": portal_outsource_lines(db, s.id)}
 
 
 @router.post("/portal/{token}/lines/{lid}/confirm")
@@ -244,6 +246,15 @@ def portal_confirm(token: str, lid: int, body: S.PortalConfirmIn, db: Session = 
     pu.supplier_confirm(db, s, lid, body.promised_date, body.note)
     commit_recalc(db)
     return {"ok": True}
+
+
+@router.post("/portal/{token}/lines/{lid}/dispatch")
+def portal_dispatch(token: str, lid: int, body: S.PortalDispatchIn, db: Session = Depends(get_db)):
+    s = _portal_supplier(db, token)
+    from ..services.platform import portal_dispatch_notice
+    res = portal_dispatch_notice(db, s, lid, body.ship_qty, body.carrier_no, body.cert_no)
+    db.commit()
+    return res
 
 
 # ---------------------------------------------------------------- 自制任务

@@ -181,6 +181,13 @@ class PortalConfirmIn(BaseModel):
     note: str = ""
 
 
+class PortalDispatchIn(BaseModel):
+    ship_qty: Decimal = Field(gt=0)
+    carrier_no: str = ""
+    cert_no: str = ""
+
+
+
 class WorkOrderIn(BaseModel):
     material_id: int
     qty: Decimal = Field(gt=0)

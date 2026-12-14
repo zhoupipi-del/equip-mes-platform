@@ -3,8 +3,8 @@
     <div v-if="err" class="err"><b>链接不可用</b><p>{{ err }}</p></div>
     <template v-else-if="d">
       <header>
-        <h1>{{ d.supplier }}</h1>
-        <p>以下是湖南一二矿山科技向贵司下达、尚未交齐的采购明细。请填写可交货日期，我方会据此安排生产。</p>
+        <h1>{{ d.supplier }} — 供应商与外协协同门户</h1>
+        <p>以下是 {{ d.company || '我方' }} 向贵司下达、尚未交齐的采购与外协明细。支持在线确认交期、登记发运车牌与材质炉批号预告（ASN）。</p>
       </header>
       <div v-for="l in d.lines" :key="l.id" class="card" :class="{ need: !l.promised_date }">
         <div class="c-h"><span class="no">{{ l.po_no }}</span><span class="muted">第 {{ l.line_no }} 行</span></div>
@@ -19,7 +19,13 @@
           <el-input v-model="l._n" placeholder="备注（可选），例如 分两批" />
           <el-button type="primary" :disabled="!l._d" @click="confirm(l)">提交交期</el-button>
         </div>
-        <div v-if="l.supplier_note" class="muted small">上次备注：{{ l.supplier_note }}</div>
+        <div class="c-f" style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line-soft)">
+          <el-input-number v-model="l._sq" :min="1" :max="Number(l.open_qty)" size="small" placeholder="发运数" style="width: 110px" />
+          <el-input v-model="l._car" size="small" placeholder="车牌号 / 物流单号" />
+          <el-input v-model="l._cert" size="small" placeholder="材质单 / 炉批号" />
+          <el-button size="small" type="success" :disabled="!l._sq" @click="dispatch(l)">登记发货预告(ASN)</el-button>
+        </div>
+        <div v-if="l.supplier_note" class="muted small" style="margin-top:6px">最新协同记录：{{ l.supplier_note }}</div>
       </div>
       <div v-if="!d.lines.length" class="card">目前没有未交的采购明细，谢谢配合。</div>
     </template>
@@ -43,6 +49,13 @@ async function confirm(l) {
   try {
     await axios.post(`/api/portal/${route.params.token}/lines/${l.id}/confirm`, { promised_date: l._d, note: l._n || '' })
     ElMessage.success('已提交，谢谢')
+    load()
+  } catch (e) { ElMessage.error(e.response?.data?.detail || '提交失败') }
+}
+async function dispatch(l) {
+  try {
+    await axios.post(`/api/portal/${route.params.token}/lines/${l.id}/dispatch`, { ship_qty: l._sq, carrier_no: l._car || '', cert_no: l._cert || '' })
+    ElMessage.success('发货预告已登记，买方仓库已收到待收货提醒')
     load()
   } catch (e) { ElMessage.error(e.response?.data?.detail || '提交失败') }
 }

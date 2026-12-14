@@ -25,6 +25,7 @@ export const NAV = [
   ] },
   { group: '车间与交付', items: [
     { path: '/work-orders', name: 'WorkOrders', title: '自制任务', icon: 'SetUp' },
+    { path: '/shop-terminal', name: 'ShopTerminal', title: '扫码报工终端', icon: 'Cpu' },
     { path: '/shipments', name: 'Shipments', title: '发货计划', icon: 'Promotion' },
     { path: '/board-admin', name: 'BoardAdmin', title: '看板与周计划', icon: 'Monitor' },
   ] },
@@ -35,7 +36,8 @@ export const NAV = [
     { path: '/suppliers', name: 'Suppliers', title: '供应商', icon: 'OfficeBuilding' },
     { path: '/warehouses', name: 'Warehouses', title: '仓库库位', icon: 'House' },
   ] },
-  { group: '系统', items: [
+  { group: '系统与经营', items: [
+    { path: '/analytics', name: 'Analytics', title: '经营效能分析', icon: 'DataAnalysis' },
     { path: '/system', name: 'System', title: '系统设置', icon: 'Setting' },
   ] },
 ]

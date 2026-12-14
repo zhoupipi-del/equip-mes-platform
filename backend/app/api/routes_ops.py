@@ -417,6 +417,20 @@ def platform_erp_vouchers(date_from: date | None = None, date_to: date | None = 
     return export_erp_vouchers(db, date_from, date_to, limit)
 
 
+@router.get("/platform/scan")
+def platform_scan(code: str, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import resolve_barcode
+    res = resolve_barcode(db, code)
+    db.commit()
+    return res
+
+
+@router.get("/platform/analytics")
+def platform_analytics(db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import analytics_summary
+    return analytics_summary(db)
+
+
 # ---------------------------------------------------------------- Excel 导入
 @router.get("/import/{kind}/template")
 def import_template(kind: str, _: User = Depends(current_user)):

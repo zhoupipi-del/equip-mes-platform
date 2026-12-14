@@ -288,3 +288,26 @@ def test_order_cost_analysis_and_erp_vouchers_connector(client, H):
     assert vouchers["vouchers"][0]["voucher_type"].startswith("RdRecord")
 
 
+def test_barcode_scan_resolver_portal_asn_and_analytics(client, H):
+    wos = client.get("/api/work-orders", headers=H["chejian"]).json()["items"]
+    wo_no = wos[0]["wo_no"]
+    scan1 = client.get("/api/platform/scan", params={"code": wo_no}, headers=H["chejian"])
+    assert scan1.status_code == 200 and scan1.json()["no"] == wo_no
+    scan2 = client.get("/api/platform/scan", params={"code": scan1.json()["barcode"]}, headers=H["chejian"])
+    assert scan2.status_code == 200 and scan2.json()["id"] == wos[0]["id"]
+
+    # 供应商门户登记发货预告（ASN）
+    portal = client.get("/api/portal/demo-supplier-s001").json()
+    if portal["lines"]:
+        lid = portal["lines"][0]["id"]
+        asn = client.post(f"/api/portal/demo-supplier-s001/lines/{lid}/dispatch", json={
+            "ship_qty": 1, "carrier_no": "湘A88888", "cert_no": "CERT-202612"
+        })
+        assert asn.status_code == 200 and "湘A88888" in asn.json()["note"]
+
+    # 经营与制造效能分析
+    an = client.get("/api/platform/analytics", headers=H["zhuguan"]).json()
+    assert an["supplier_scorecard"] and an["workstation_load"] and an["order_cost_overview"]
+
+
+
