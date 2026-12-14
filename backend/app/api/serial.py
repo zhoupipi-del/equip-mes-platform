@@ -30,6 +30,7 @@ def material(m: Material) -> dict:
     return {**pick(m, "id", "code", "name", "spec", "unit", "type", "drawing_no", "drawing_exempt", "bom_exempt", "is_common", "is_spare",
                    "lead_time_days", "inbound_days", "safety_min", "safety_max", "spare_min", "spare_max", "default_buyer_id",
                    "default_supplier_id", "is_active"),
+            "ext": json.loads(getattr(m, "ext_json", "{}") or "{}"),
             "type_label": MaterialType.LABELS.get(m.type, m.type)}
 
 
@@ -41,7 +42,7 @@ def supplier(s: Supplier) -> dict:
 def bom(b: Bom) -> dict:
     return {**pick(b, "id", "material_id", "version", "status", "is_mature", "remark", "updated_at"),
             "material": f"{b.material.code} {b.material.name}",
-            "lines": [{**pick(ln, "id", "seq", "child_id", "qty_per", "scrap_rate", "remark"),
+            "lines": [{**pick(ln, "id", "seq", "child_id", "qty_per", "scrap_rate", "stage", "remark"),
                        "code": ln.child.code, "name": ln.child.name, "spec": ln.child.spec, "unit": ln.child.unit,
                        "type": ln.child.type, "drawing_no": ln.child.drawing_no, "is_common": ln.child.is_common}
                       for ln in b.lines]}
@@ -51,6 +52,7 @@ def order(o: SalesOrder) -> dict:
     return {**pick(o, "id", "order_no", "customer", "product_id", "bom_id", "qty", "due_date", "planned_start",
                    "priority", "priority_pin", "status", "is_nonstandard", "progress", "station", "remark",
                    "kit_status", "kit_color", "kit_rate", "kit_ready_date", "kit_calc_at", "created_at"),
+            "ext": json.loads(getattr(o, "ext_json", "{}") or "{}"),
             "product": f"{o.product.code} {o.product.name}", "product_name": o.product.name,
             "status_label": OrderStatus.LABELS.get(o.status, o.status),
             "priority_label": Priority.LABELS.get(o.priority, str(o.priority)),

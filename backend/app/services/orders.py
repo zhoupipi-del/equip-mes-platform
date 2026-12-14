@@ -154,20 +154,24 @@ def unlock_reservation(db: Session, user: User, res_id: int) -> None:
 # ------------------------------------------------------------------ 领料
 
 
-def pick_plan(db: Session, order: SalesOrder) -> list[dict]:
+def pick_plan(db: Session, order: SalesOrder, stage: str = "") -> list[dict]:
     wh = default_warehouse(db)
+    b = db.get(Bom, order.bom_id) if order.bom_id else active_bom(db, order.product_id)
+    stage_map = {ln.child_id: (ln.stage or "") for ln in (b.lines if b else [])}
     items: list[tuple[int, Decimal]] = []
     if order.bom_snapshot:
         tree = json.loads(order.bom_snapshot)
         top_lines = tree.get(str(order.product_id), [])
         items = [(int(cid), D(per)) for cid, per in top_lines]
     if not items:
-        b = db.get(Bom, order.bom_id) if order.bom_id else active_bom(db, order.product_id)
         if not b:
             raise BizError("订单无 BOM")
         items = [(ln.child_id, D(ln.qty_per) * (1 + D(ln.scrap_rate))) for ln in b.lines]
     out = []
     for cid, per in items:
+        item_stage = stage_map.get(cid, "")
+        if stage and item_stage != stage:
+            continue
         child = db.get(Material, cid)
         if not child:
             continue
@@ -176,8 +180,9 @@ def pick_plan(db: Session, order: SalesOrder) -> list[dict]:
                                                      OrderIssue.material_id == cid))
         remain = max(gross - D(iss), ZERO)
         out.append({"material_id": cid, "code": child.code, "name": child.name,
-                    "unit": child.unit, "drawing_no": child.drawing_no, "required": gross,
-                    "issued": D(iss), "plan_qty": remain, "available": available(db, cid, wh.id)})
+                    "unit": child.unit, "drawing_no": child.drawing_no, "stage": item_stage,
+                    "required": gross, "issued": D(iss), "plan_qty": remain,
+                    "available": available(db, cid, wh.id)})
     return out
 
 
@@ -404,6 +409,8 @@ def complete(db: Session, user: User, order_id: int, warehouse_id: int | None = 
     o.status, o.progress = OrderStatus.COMPLETED, 100
     for r in db.scalars(select(Reservation).where(Reservation.order_id == o.id)).all():
         db.delete(r)
+    from .platform import ensure_machine_serials
+    ensure_machine_serials(db, o)
     audit(db, user.id, "COMPLETE", "SalesOrder", o.id)
     return o
 

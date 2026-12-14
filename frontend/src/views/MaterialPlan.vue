@@ -6,6 +6,7 @@
         <el-select v-model="orderId" filterable placeholder="选择整机订单" style="width: 340px" @change="load">
           <el-option v-for="o in orders" :key="o.id" :value="o.id" :label="o.label" />
         </el-select>
+        <el-button size="small" type="warning" plain @click="openPeg">长周期件预请购挂接</el-button>
         <el-button @click="load" :loading="loading"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>
     </div>
@@ -50,6 +51,17 @@
       </el-table>
     </div>
     <div v-else class="panel muted">请选择一个在制订单。</div>
+
+    <el-dialog v-model="pegOpen" title="长周期件预请购 / 公共在途挂接到本订单" width="680px">
+      <p class="small muted">合同刚签、BOM 未定时先行下达的长周期件（如防爆电机、重载减速机）请购或采购单，可在此一键绑定为本订单专属在途供应，避免重复请购或被他单抢占。</p>
+      <el-table :data="unpegged" size="small">
+        <el-table-column prop="doc_no" label="单据号" width="140" />
+        <el-table-column label="物料" min-width="180"><template #default="{ row }"><span class="no">{{ row.code }}</span> {{ row.name }}</template></el-table-column>
+        <el-table-column prop="qty" label="未到数量" width="90" align="right" />
+        <el-table-column prop="date" label="预计交期" width="105" />
+        <el-table-column width="100"><template #default="{ row }"><el-button link size="small" type="primary" @click="doPeg(row)">挂接本单</el-button></template></el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
@@ -82,6 +94,19 @@ async function buy(row) {
 }
 function make(row) { router.push({ path: '/work-orders', query: { order_id: orderId.value, material_id: row.material_id, qty: row.short_qty } }) }
 function outsource(row) { router.push({ path: '/outsource', query: { order_id: orderId.value, material_id: row.material_id, qty: row.short_qty } }) }
+
+const pegOpen = ref(false)
+const unpegged = ref([])
+async function openPeg() {
+  unpegged.value = await get('/platform/unpegged-supplies')
+  pegOpen.value = true
+}
+async function doPeg(row) {
+  await post('/platform/peg-supply', { supply_type: row.supply_type, supply_id: row.supply_id, order_id: orderId.value })
+  ElMessage.success(`已将 ${row.doc_no} 挂接至当前订单并重算齐套`)
+  unpegged.value = await get('/platform/unpegged-supplies')
+  await load()
+}
 
 onMounted(async () => {
   orders.value = await get('/orders/options')

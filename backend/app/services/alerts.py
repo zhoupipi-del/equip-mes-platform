@@ -35,7 +35,27 @@ def raise_alert(db: Session, type_: str, key: str, title: str, detail: str = "",
     a = Alert(type=type_, level=level, title=title, detail=detail, dedupe_key=key, target_role=role,
               ref_type=ref_type, ref_id=ref_id, created_at=now())
     db.add(a)
+    if level == "CRITICAL":
+        _push_im_webhook(db, title, detail, role)
     return a
+
+
+def _push_im_webhook(db: Session, title: str, detail: str, role: str) -> None:
+    """V2.0 企业微信/钉钉/飞书机器人实时卡片推送（仅当开启且配置了合法 http/https Webhook 时触发，失败静默降级）。"""
+    from ..models import Setting
+    en = db.get(Setting, "im_webhook_enabled")
+    url_row = db.get(Setting, "im_webhook_url")
+    if not en or en.value != "1" or not url_row or not url_row.value.startswith(("http://", "https://")):
+        return
+    try:
+        import httpx
+        payload = {
+            "msgtype": "markdown",
+            "markdown": {"content": f"### 🚨 【生产协同高优预警】{title}\n> {detail}\n> 责任角色：{Role.LABELS.get(role, role or '全员')}"},
+        }
+        httpx.post(url_row.value, json=payload, timeout=3.0)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _resolve_missing(db: Session, types: tuple[str, ...], keep: set[str]) -> None:

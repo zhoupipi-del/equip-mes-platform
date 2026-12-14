@@ -47,6 +47,7 @@ class MaterialIn(BaseModel):
     default_buyer_id: Optional[int] = None
     default_supplier_id: Optional[int] = None
     is_active: bool = True
+    ext: Optional[dict] = None
 
 
 class SupplierIn(BaseModel):
@@ -74,6 +75,7 @@ class BomLineIn(BaseModel):
     child_id: int
     qty_per: Decimal = Field(gt=0)
     scrap_rate: Decimal = Decimal(0)
+    stage: str = ""
     seq: int = 10
     remark: str = ""
 
@@ -115,6 +117,7 @@ class OrderIn(BaseModel):
     is_nonstandard: bool = False
     station: str = ""
     remark: str = ""
+    ext: Optional[dict] = None
 
 
 class ReasonIn(BaseModel):
@@ -414,4 +417,20 @@ class WoOpReportIn(BaseModel):
     actual_hours: Optional[Decimal] = None
     worker: str = ""
     remark: str = ""
+
+
+class PegSupplyIn(BaseModel):
+    supply_type: str = Field(pattern="^(PO_LINE|REQ_LINE)$")
+    supply_id: int
+    order_id: int
+
+
+class CustomFieldIn(BaseModel):
+    entity_type: str = Field(pattern="^(MATERIAL|SALES_ORDER|WORK_ORDER)$")
+    field_key: str = Field(min_length=1, max_length=40)
+    field_label: str = Field(min_length=1, max_length=60)
+    field_type: str = "TEXT"
+    options: str = ""
+    required: bool = False
+
 

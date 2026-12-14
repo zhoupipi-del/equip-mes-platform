@@ -310,4 +310,53 @@ def test_barcode_scan_resolver_portal_asn_and_analytics(client, H):
     assert an["supplier_scorecard"] and an["workstation_load"] and an["order_cost_overview"]
 
 
+def test_v15_to_v30_pegging_outsource_reversal_serial_genealogy_and_custom_fields(client, H):
+    # 1. 长周期预请购/公共在途一键挂接到订单
+    unpegged = client.get("/api/platform/unpegged-supplies", headers=H["jihua"]).json()
+    assert unpegged
+    orders = client.get("/api/orders", params={"status": "RELEASED"}, headers=H["jihua"]).json()["items"]
+    oid = orders[0]["id"]
+    peg = client.post("/api/platform/peg-supply", headers=H["jihua"], json={
+        "supply_type": unpegged[0]["supply_type"], "supply_id": unpegged[0]["supply_id"], "order_id": oid
+    })
+    assert peg.status_code == 200 and peg.json()["ok"] is True
+
+    # 2. 外协单回厂检验 + 外协红字冲销 + 结算单
+    os_list = client.get("/api/outsource", params={"status": "SENT"}, headers=H["caigou"]).json()["items"]
+    assert os_list
+    os_id = os_list[0]["id"]
+    arr = client.post("/api/arrivals", headers=H["cangku"],
+                      json={"source_type": "OUTSOURCE", "source_id": os_id, "qty": 1}).json()
+    client.post(f"/api/arrivals/{arr['id']}/inspect", headers=H["zhijian"], json={"qualified": 1}).raise_for_status()
+    settle = client.get("/api/platform/settlements", headers=H["caigou"]).json()
+    assert settle["outsource_settlements"]
+    imp = client.get(f"/api/outsource/{os_id}/impact", headers=H["caigou"]).json()
+    assert imp["can_reverse"] is True
+    rev = client.post(f"/api/outsource/{os_id}/reverse", headers=H["caigou"], json={"reason": "外协回厂数量更正"})
+    assert rev.status_code == 200
+
+    # 3. 一机一档（SN数字履历正反向追溯）與扫码识别 SN
+    serials = client.get("/api/platform/serials", headers=H["shouhou"]).json()
+    assert serials and serials[0]["sn_code"].startswith("SN-")
+    sn_detail = client.get(f"/api/platform/serials/{serials[0]['id']}", headers=H["shouhou"]).json()
+    assert "lots" in sn_detail["genealogy"] and "drawings" in sn_detail["genealogy"]
+    scan_sn = client.get("/api/platform/scan", params={"code": serials[0]["sn_code"]}, headers=H["shouhou"])
+    assert scan_sn.status_code == 200 and scan_sn.json()["doc_type"] == "MACHINE_SERIAL"
+
+    # 4. ERP 凭证导出 Excel 与批量标记已同步
+    xlsx_res = client.get("/api/platform/erp-vouchers/export", headers=H["admin"])
+    assert xlsx_res.status_code == 200 and xlsx_res.content[:2] == b"PK"
+    sync_res = client.post("/api/platform/erp-vouchers/sync", headers=H["admin"]).json()
+    assert sync_res["synced_count"] >= 1
+
+    # 5. 自定义字段引擎与物料扩展属性保存
+    cf = client.post("/api/platform/custom-fields", headers=H["admin"], json={
+        "entity_type": "MATERIAL", "field_key": "coal_safety_no", "field_label": "煤安证编号", "field_type": "TEXT"
+    })
+    assert cf.status_code == 200
+    cfs = client.get("/api/platform/custom-fields", params={"entity_type": "MATERIAL"}, headers=H["admin"]).json()
+    assert any(x["field_key"] == "coal_safety_no" for x in cfs)
+
+
+
 

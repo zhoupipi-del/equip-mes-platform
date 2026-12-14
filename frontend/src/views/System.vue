@@ -87,10 +87,19 @@
               <el-option value="STANDALONE" label="独立运行模式" />
             </el-select>
           </el-form-item>
-          <el-form-item><el-button type="primary" size="small" @click="savePlat">保存平台策略</el-button><el-button size="small" @click="loadVouchers">预览 ERP 同步凭证</el-button></el-form-item>
+          <el-form-item label="企微/钉钉机器人Webhook"><el-input v-model="plat.im_webhook_url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." /></el-form-item>
+          <el-form-item label="开启高优预警群推送"><el-switch v-model="platWebhook" active-text="开启（CRITICAL预警与图纸Hold自动推送）" /></el-form-item>
+          <el-form-item label="客户名脱敏角色"><el-input v-model="plat.mask_customer_roles" placeholder="如 WORKSHOP" /></el-form-item>
+          <el-form-item label="采购单价隐藏角色"><el-input v-model="plat.hide_price_roles" placeholder="如 WORKSHOP,QUALITY" /></el-form-item>
+          <el-form-item>
+            <el-button type="primary" size="small" @click="savePlat">保存平台策略</el-button>
+            <el-button size="small" @click="loadVouchers">预览 ERP 同步凭证</el-button>
+            <el-button size="small" type="success" @click="syncVouchers">一键标记已同步 ERP</el-button>
+            <el-button size="small" @click="exportErpExcel">导出用友U8/金蝶凭证 Excel</el-button>
+          </el-form-item>
         </el-form>
-        <el-table v-if="vouchers.length" :data="vouchers" size="small" max-height="280">
-          <el-table-column prop="voucher_no" label="凭证号" width="110" />
+        <el-table v-if="vouchers.length" :data="vouchers" size="small" max-height="260">
+          <el-table-column prop="voucher_no" label="凭证号" width="120" />
           <el-table-column prop="voucher_name" label="ERP单据类型" width="140" />
           <el-table-column prop="biz_date" label="日期" width="100" />
           <el-table-column prop="warehouse_name" label="仓库" width="100" />
@@ -98,6 +107,25 @@
           <el-table-column prop="material_name" label="名称" min-width="140" />
           <el-table-column prop="qty" label="数量" width="80" align="right" />
           <el-table-column prop="amount" label="金额(¥)" width="100" align="right" />
+          <el-table-column label="同步状态" width="90"><template #default="{ row }"><el-tag size="small" :type="row.erp_sync_status === 'SYNCED' ? 'success' : 'warning'">{{ row.erp_sync_status === 'SYNCED' ? '已同步' : '待同步' }}</el-tag></template></el-table-column>
+        </el-table>
+
+        <h3>行业自定义扩展字段引擎（Custom Fields）</h3>
+        <div class="toolbar">
+          <el-select v-model="cf.entity_type" size="small" style="width: 140px">
+            <el-option value="MATERIAL" label="物料主数据" />
+            <el-option value="SALES_ORDER" label="销售订单" />
+            <el-option value="WORK_ORDER" label="自制任务" />
+          </el-select>
+          <el-input v-model="cf.field_key" size="small" placeholder="字段英文编码 (如 coal_cert)" style="width: 180px" />
+          <el-input v-model="cf.field_label" size="small" placeholder="中文名称 (如 煤安证号)" style="width: 160px" />
+          <el-button size="small" type="primary" @click="addCustomField">新增扩展字段</el-button>
+        </div>
+        <el-table :data="customFields" size="small" style="margin-top: 8px" max-height="200">
+          <el-table-column prop="entity_type" label="所属对象" width="130" />
+          <el-table-column prop="field_key" label="字段键名" width="150" />
+          <el-table-column prop="field_label" label="显示名称" min-width="160" />
+          <el-table-column prop="field_type" label="类型" width="100" />
         </el-table>
       </el-tab-pane>
 
@@ -174,7 +202,10 @@ const auditPage = ref(1)
 const plat = ref({})
 const platFreeze = ref(true)
 const platDwg = ref(true)
+const platWebhook = ref(false)
 const vouchers = ref([])
+const customFields = ref([])
+const cf = ref({ entity_type: 'MATERIAL', field_key: '', field_label: '' })
 
 async function loadUsers() { users.value = await get('/users') }
 async function loadKeys() { keys.value = await get('/api-keys') }
@@ -186,6 +217,8 @@ async function loadPlat() {
   plat.value = await get('/platform/config')
   platFreeze.value = plat.value.kitting_freeze_enabled !== '0'
   platDwg.value = plat.value.enforce_drawing_confirm !== '0'
+  platWebhook.value = plat.value.im_webhook_enabled === '1'
+  customFields.value = await get('/platform/custom-fields')
 }
 async function applyPreset(code) {
   plat.value = await put('/platform/config', { apply_preset: code })
@@ -200,11 +233,31 @@ async function savePlat() {
     kitting_freeze_enabled: platFreeze.value ? '1' : '0',
     enforce_drawing_confirm: platDwg.value ? '1' : '0',
     erp_connector_type: plat.value.erp_connector_type,
+    im_webhook_url: plat.value.im_webhook_url || '',
+    im_webhook_enabled: platWebhook.value ? '1' : '0',
+    mask_customer_roles: plat.value.mask_customer_roles || '',
+    hide_price_roles: plat.value.hide_price_roles || '',
   })
   ElMessage.success('平台策略已保存并生效')
 }
 async function loadVouchers() {
   vouchers.value = (await get('/platform/erp-vouchers', { limit: 50 })).vouchers
+}
+async function syncVouchers() {
+  const r = await post('/platform/erp-vouchers/sync')
+  ElMessage.success(`已标记 ${r.synced_count} 条出入库凭证同步完成`)
+  await loadVouchers()
+}
+async function exportErpExcel() {
+  const b = await http.get('/platform/erp-vouchers/export', { responseType: 'blob' })
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'ERP标准出入库凭证.xlsx'; a.click()
+}
+async function addCustomField() {
+  if (!cf.value.field_key || !cf.value.field_label) return ElMessage.warning('请填写字段编码和中文名')
+  await post('/platform/custom-fields', cf.value)
+  cf.value.field_key = ''; cf.value.field_label = ''
+  customFields.value = await get('/platform/custom-fields')
+  ElMessage.success('已新增自定义字段')
 }
 async function loadAudit() { audit.value = await get('/audit', { page_no: auditPage.value }) }
 watch(tab, (t) => { if (t === 'api') loadKeys(); if (t === 'ai') loadAi(); if (t === 'platform') loadPlat(); if (t === 'audit') loadAudit() })

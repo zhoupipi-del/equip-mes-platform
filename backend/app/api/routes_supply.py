@@ -383,6 +383,20 @@ def cancel_os(oid: int, db: Session = Depends(get_db), u: User = Depends(require
     return serial.outsource(o)
 
 
+@router.get("/outsource/{oid}/impact")
+def os_impact(oid: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import outsource_impact
+    return outsource_impact(db, oid)
+
+
+@router.post("/outsource/{oid}/reverse")
+def os_reverse(oid: int, body: S.ReasonIn, db: Session = Depends(get_db), u: User = Depends(require(*BUY))):
+    from ..services.platform import reverse_outsource
+    res = reverse_outsource(db, u, oid, body.reason)
+    commit_recalc(db)
+    return res
+
+
 # ---------------------------------------------------------------- 到货 / 检验
 @router.get("/arrivals")
 def arrivals(status: str = "", page_no: int = 1, size: int = 50, db: Session = Depends(get_db),

@@ -19,9 +19,12 @@
       <div class="card-head">
         <div>
           <h2>{{ card.title }}</h2>
-          <p class="muted small">条码：<code>{{ card.barcode }}</code>　状态：<b>{{ card.status }}</b></p>
+          <p class="muted small">状态：<b>{{ card.status }}</b>　<router-link to="/m/scan" class="small">切换手机/PDA全屏扫码页</router-link></p>
         </div>
-        <el-button size="small" @click="printIt">打印流转卡</el-button>
+        <div style="display:flex;align-items:center;gap:12px">
+          <BarcodeBox :value="card.barcode" :label="card.no" :size="64" />
+          <el-button size="small" @click="printIt">打印标准流转卡</el-button>
+        </div>
       </div>
 
       <el-alert v-if="card.hold_alert" type="error" :closable="false" show-icon title="红牌拦截：该单据关联的受控图纸因重大安全/质量变更已被强制暂停（Hold），请联系技术部裁定后再作业！" style="margin-bottom: 14px" />
@@ -87,6 +90,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post } from '../api'
 import { useAuth } from '../store'
 import { num } from '../utils'
+import BarcodeBox from '../components/BarcodeBox.vue'
 
 defineOptions({ name: 'ShopTerminal' })
 const auth = useAuth()

@@ -17,10 +17,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.errors import BizError
-from ..models import (Arrival, Bom, BomLine, IncomingException, Material, MaterialType, OrderIssue,
-                      OrderStatus, OutsourceOrder, PickLine, PickList, PurchaseOrder, PurchaseOrderLine,
-                      SalesOrder, Setting, ShipmentPlan, StockLot, StockTxn, TxnType, User, WorkOrder,
-                      WorkOrderOperation, ZERO, now)
+from ..models import (Arrival, Bom, BomLine, CustomFieldDef, Drawing, DrawingVersion, IncomingException,
+                      MachineSerial, Material, MaterialType, OrderIssue, OrderStatus, OutsourceOrder,
+                      PickLine, PickList, PurchaseOrder, PurchaseOrderLine, RequisitionLine, Role,
+                      SalesOrder, Setting, ShipmentPlan, StockLot, StockTxn, Supplier, TxnType, User,
+                      WorkOrder, WorkOrderOperation, ZERO, now)
 from .common import D, audit, dumps, get_or_404
 from .drawings import required_drawings
 
@@ -34,6 +35,10 @@ PLATFORM_DEFAULTS = {
     "enforce_drawing_confirm": "1",       # 1=开工/发外协强制校验受控图纸确认
     "enforce_op_complete_before_report": "0",  # 1=自制报工前要求末道工序完工
     "erp_connector_type": "YONYOU_U8",    # YONYOU_U8 / YONYOU_U9 / KINGDEE_K3 / STANDALONE
+    "im_webhook_url": "",                 # V2.0 企业微信/钉钉/飞书机器人 Webhook 地址
+    "im_webhook_enabled": "0",            # 1=开启 CRITICAL 预警与图纸 Hold 实时群推送
+    "mask_customer_roles": "WORKSHOP",    # V3.0 角色级客户名脱敏（逗号分隔角色码）
+    "hide_price_roles": "WORKSHOP,QUALITY",  # V3.0 角色级采购/外协单价隐藏（逗号分隔角色码）
     "default_routing_template": json.dumps([
         {"seq": 10, "op_code": "OP10", "op_name": "数控下料与坡口", "workstation": "下料跨", "std_hours": 4},
         {"seq": 20, "op_code": "OP20", "op_name": "结构拼焊与探伤", "workstation": "重型焊接跨", "std_hours": 12},
@@ -498,9 +503,52 @@ def export_erp_vouchers(db: Session, date_from: date | None = None, date_to: dat
             "amount": float((abs(D(t.qty)) * unit_cost).quantize(Decimal("0.01"))),
             "order_no": so.order_no if so else "",
             "customer": t.customer or (so.customer if so else ""),
-            "ref_doc": f"{t.ref_type}#{t.ref_id}" if t.ref_id else t.ref_type,
+            "ref_doc": f"{t.ref_type}#{t.ref_id}" if t.ref_id else t.ref_id or t.ref_type,
+            "erp_sync_status": t.erp_sync_status,
+            "erp_voucher_no": t.erp_voucher_no or f"U9-{t.id:06d}",
+            "erp_synced_at": t.erp_synced_at,
         })
     return {"erp_connector_type": erp_type, "count": len(vouchers), "vouchers": vouchers}
+
+
+def mark_erp_vouchers_synced(db: Session, user: User, txn_ids: list[int] | None = None) -> dict:
+    """V2.0 批量标记库存出入库凭证已同步至用友 U8 / 金蝶 ERP，防止重复生成财务凭证。"""
+    q = select(StockTxn).where(StockTxn.erp_sync_status == "PENDING")
+    if txn_ids:
+        q = q.where(StockTxn.id.in_(txn_ids))
+    rows = db.scalars(q.limit(500)).all()
+    ts = now()
+    for t in rows:
+        t.erp_sync_status = "SYNCED"
+        t.erp_voucher_no = t.erp_voucher_no or f"U8-{ts:%y%m%d}-{t.id:05d}"
+        t.erp_synced_at = ts
+    audit(db, user.id, "ERP_SYNC", "StockTxn", None, {"synced_count": len(rows)})
+    db.flush()
+    return {"synced_count": len(rows)}
+
+
+def export_erp_vouchers_excel(db: Session, only_pending: bool = False) -> bytes:
+    """V2.0 导出用友 U8 / 金蝶云星空标准出入库单据 Excel 文件。"""
+    import io
+    from openpyxl import Workbook
+    data = export_erp_vouchers(db, limit=1000)
+    rows = [v for v in data["vouchers"] if not only_pending or v["erp_sync_status"] == "PENDING"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "ERP标准出入库凭证"
+    headers = ["ERP系统", "单据类型码", "单据名称", "凭证号", "业务日期", "仓库编码", "仓库名称",
+               "物料编码", "物料名称", "规格", "单位", "批次号", "数量", "单价", "金额", "关联订单", "客户", "同步状态"]
+    ws.append(headers)
+    for v in rows:
+        ws.append([
+            v["erp_system"], v["voucher_type"], v["voucher_name"], v["voucher_no"], v["biz_date"],
+            v["warehouse_code"], v["warehouse_name"], v["material_code"], v["material_name"],
+            v["spec"], v["unit"], v["lot_no"], v["qty"], v["unit_cost"], v["amount"],
+            v["order_no"], v["customer"], v["erp_sync_status"]
+        ])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 # ------------------------------------------------------------------ 6. 车间扫码解析引擎（PDA / 手机 / 工位终端统一入口）
@@ -523,6 +571,24 @@ def resolve_barcode(db: Session, code: str) -> dict:
     pk = db.scalar(select(PickList).where(PickList.pick_no == raw))
     if pk:
         return traveler_card(db, "PK", pk.id)
+    lot = db.scalar(select(StockLot).where(StockLot.lot_no == raw))
+    if lot:
+        return {
+            "barcode": f"BC:LOT:{lot.id}:{lot.lot_no}",
+            "doc_type": "LOT",
+            "id": lot.id,
+            "no": lot.lot_no,
+            "title": f"物料批次追溯卡 · {lot.lot_no}",
+            "material": f"{lot.material.code} {lot.material.name}",
+            "warehouse": lot.warehouse.name,
+            "qty": D(lot.qty),
+            "received_at": lot.received_at,
+            "status": "IN_STOCK" if D(lot.qty) > 0 else "DEPLETED",
+            "hold_alert": False,
+        }
+    sn = db.scalar(select(MachineSerial).where(MachineSerial.sn_code == raw))
+    if sn:
+        return serial_genealogy_detail(db, sn.id)
     raise BizError(f"未找到条码或单号对应的单据：{code}", 404)
 
 
@@ -657,4 +723,331 @@ def analytics_summary(db: Session) -> dict:
             for c in order_costs
         ],
     }
+
+
+# ------------------------------------------------------------------ 9. V1.5 长周期件预请购/公共在途 → 订单下达后一键挂接 (Pegging)
+
+def unpegged_supplies(db: Session, material_id: int | None = None) -> list[dict]:
+    """列出所有尚未绑定具体销售订单（order_id IS NULL）的在途采购行、请购行、自制任务、外协单。"""
+    out = []
+    q_po = select(PurchaseOrderLine).join(PurchaseOrder).where(
+        PurchaseOrder.status == "APPROVED",
+        PurchaseOrderLine.status.in_(["OPEN", "PARTIAL"]),
+        PurchaseOrderLine.order_id.is_(None),
+    )
+    if material_id:
+        q_po = q_po.where(PurchaseOrderLine.material_id == material_id)
+    for ln in db.scalars(q_po).all():
+        if ln.open_qty > 0:
+            out.append({
+                "supply_type": "PO_LINE",
+                "supply_id": ln.id,
+                "doc_no": f"{ln.po.po_no}-{ln.line_no}",
+                "material_id": ln.material_id,
+                "code": ln.material.code,
+                "name": ln.material.name,
+                "qty": float(ln.open_qty),
+                "date": ln.promised_date or ln.need_date,
+                "supplier": ln.po.supplier.name,
+            })
+    q_req = select(RequisitionLine).join(RequisitionLine.req).where(
+        RequisitionLine.order_id.is_(None),
+        RequisitionLine.po_line_id.is_(None),
+    )
+    if material_id:
+        q_req = q_req.where(RequisitionLine.material_id == material_id)
+    for rl in db.scalars(q_req).all():
+        if rl.req.status in ("DRAFT", "CONFIRMED"):
+            out.append({
+                "supply_type": "REQ_LINE",
+                "supply_id": rl.id,
+                "doc_no": rl.req.req_no,
+                "material_id": rl.material_id,
+                "code": rl.material.code,
+                "name": rl.material.name,
+                "qty": float(rl.qty),
+                "date": rl.need_date,
+                "supplier": "",
+            })
+    return out
+
+
+def peg_supply_to_order(db: Session, user: User, supply_type: str, supply_id: int, order_id: int) -> dict:
+    """将提前备料的长周期预请购行或未结采购行挂接到指定整机订单（专属供应保护）。"""
+    o = get_or_404(db, SalesOrder, order_id, "销售订单")
+    if o.status not in OrderStatus.ACTIVE_FOR_KIT:
+        raise BizError("目标订单不在生产期")
+    if supply_type == "PO_LINE":
+        ln = get_or_404(db, PurchaseOrderLine, supply_id, "采购行")
+        ln.order_id = o.id
+        doc_no = f"{ln.po.po_no}-{ln.line_no}"
+    elif supply_type == "REQ_LINE":
+        rl = get_or_404(db, RequisitionLine, supply_id, "请购行")
+        rl.order_id = o.id
+        doc_no = rl.req.req_no
+    else:
+        raise BizError("不支持的挂接单据类型")
+    audit(db, user.id, "PEG_SUPPLY", supply_type, supply_id, {"order_no": o.order_no, "doc_no": doc_no})
+    db.flush()
+    return {"ok": True, "order_no": o.order_no, "doc_no": doc_no}
+
+
+# ------------------------------------------------------------------ 10. V1.5 外协单行级影响分析与红字冲销 + 外协/工时对账结算单
+
+def outsource_impact(db: Session, os_id: int) -> dict:
+    """外协单回厂冲销前的影响分析（与采购行红字冲销对标）。"""
+    from .purchase import _derived_lots, _lot_inflow, _lot_net_consumed
+    os_doc = get_or_404(db, OutsourceOrder, os_id, "外协单")
+    arrivals = db.scalars(select(Arrival).where(
+        Arrival.source_type == "OUTSOURCE", Arrival.source_line_id == os_doc.id, Arrival.status != "REVERSED"
+    )).all()
+    items, blockers = [], []
+    for a in arrivals:
+        items.append({"type": "外协回厂单", "no": a.arrival_no, "qty": a.qty, "status": a.status})
+        if a.lot_id:
+            lot = db.get(StockLot, a.lot_id)
+            consumed = D(a.qualified_qty) - D(lot.qty) if lot else D(a.qualified_qty)
+            items.append({"type": "入库批次", "no": lot.lot_no if lot else "-", "qty": a.qualified_qty,
+                          "remain": lot.qty if lot else 0})
+            if consumed > 0:
+                blockers.append(f"外协入库批次 {lot.lot_no if lot else '-'} 已被领用 {consumed:g}，需先退料")
+        for e in db.scalars(select(IncomingException).where(IncomingException.arrival_id == a.id)).all():
+            items.append({"type": "来料异常单", "no": e.exc_no, "qty": e.qty, "status": e.status})
+            if e.status != "CLOSED":
+                blockers.append(f"来料异常单 {e.exc_no} 未关闭")
+    derived = _derived_lots(db, arrivals)
+    for lot, e in derived:
+        consumed = _lot_net_consumed(db, lot.id, lot.qty)
+        if consumed > 0:
+            blockers.append(f"异常单 {e.exc_no} 派生批次 {lot.lot_no} 已被领用 {consumed:g}")
+    can_rev = (D(os_doc.arrived_qty) > 0 or D(os_doc.received_qty) > 0) and not blockers
+    return {"os_id": os_doc.id, "os_no": os_doc.os_no, "items": items, "blockers": blockers, "can_reverse": can_rev}
+
+
+def reverse_outsource(db: Session, user: User, os_id: int, reason: str) -> dict:
+    """外协单红字冲销：冲回回厂合格入库批次，恢复外协单为 SENT 已发出待回厂状态。"""
+    if not reason.strip():
+        raise BizError("外协冲销必须填写原因")
+    from .inventory import fifo_out
+    from .purchase import _derived_lots
+    os_doc = db.scalar(select(OutsourceOrder).where(OutsourceOrder.id == os_id).with_for_update())
+    if not os_doc:
+        raise BizError("外协单不存在", 404)
+    imp = outsource_impact(db, os_id)
+    if not imp["can_reverse"]:
+        raise BizError("无法冲销外协单：" + ("；".join(imp["blockers"]) or "当前无回厂记录"))
+    arrivals = db.scalars(select(Arrival).where(
+        Arrival.source_type == "OUTSOURCE", Arrival.source_line_id == os_doc.id, Arrival.status != "REVERSED"
+    ).with_for_update()).all()
+    for a in arrivals:
+        if a.lot_id:
+            lot = db.scalar(select(StockLot).where(StockLot.id == a.lot_id).with_for_update())
+            if lot and D(lot.qty) > 0:
+                fifo_out(db, material_id=lot.material_id, warehouse_id=lot.warehouse_id, qty=D(lot.qty),
+                         txn_type=TxnType.REVERSAL, ref_type="OUTSOURCE", ref_id=os_doc.id, user_id=user.id,
+                         remark=f"外协冲销：{reason}", lot_id=lot.id)
+        a.status = "REVERSED"
+    for lot, e in _derived_lots(db, arrivals, lock=True):
+        if D(lot.qty) > 0:
+            fifo_out(db, material_id=lot.material_id, warehouse_id=lot.warehouse_id, qty=D(lot.qty),
+                     txn_type=TxnType.REVERSAL, ref_type="OUTSOURCE", ref_id=os_doc.id, user_id=user.id,
+                     remark=f"外协异常批次冲销：{reason}", lot_id=lot.id)
+    os_doc.arrived_qty, os_doc.received_qty = ZERO, ZERO
+    os_doc.status = "SENT"
+    audit(db, user.id, "REVERSE_OUTSOURCE", "OutsourceOrder", os_doc.id, {"reason": reason})
+    db.flush()
+    return imp
+
+
+def settlement_statements(db: Session) -> dict:
+    """生成《外协厂商加工费对账结算单》与《车间工人计件工时结算单》。"""
+    os_rows = db.scalars(select(OutsourceOrder).where(OutsourceOrder.received_qty > 0)).all()
+    by_sup: dict[int, dict] = {}
+    for o in os_rows:
+        st = by_sup.setdefault(o.supplier_id, {
+            "supplier_id": o.supplier_id, "supplier": o.supplier.name,
+            "order_count": 0, "received_qty": ZERO, "payable_amount": ZERO, "items": []
+        })
+        amt = (D(o.received_qty) * D(o.price)).quantize(Decimal("0.01"))
+        st["order_count"] += 1
+        st["received_qty"] += D(o.received_qty)
+        st["payable_amount"] += amt
+        st["items"].append({
+            "os_no": o.os_no, "code": o.material.code, "name": o.material.name,
+            "received_qty": float(o.received_qty), "price": float(o.price), "amount": float(amt)
+        })
+
+    ops = db.scalars(select(WorkOrderOperation).where(WorkOrderOperation.status == "DONE")).all()
+    by_worker: dict[str, dict] = {}
+    for op in ops:
+        wk = op.worker or "未署名班组"
+        w_st = by_worker.setdefault(wk, {"worker": wk, "op_count": 0, "done_qty": ZERO, "std_hours": ZERO, "actual_hours": ZERO})
+        w_st["op_count"] += 1
+        w_st["done_qty"] += D(op.done_qty)
+        w_st["std_hours"] += D(op.std_hours)
+        w_st["actual_hours"] += D(op.actual_hours)
+    return {
+        "outsource_settlements": [
+            {**v, "received_qty": float(v["received_qty"]), "payable_amount": float(v["payable_amount"])}
+            for v in by_sup.values()
+        ],
+        "worker_piecework": [
+            {**v, "done_qty": float(v["done_qty"]), "std_hours": float(v["std_hours"]), "actual_hours": float(v["actual_hours"])}
+            for v in by_worker.values()
+        ],
+    }
+
+
+# ------------------------------------------------------------------ 11. V2.0 一机一档（整机序列号 SN 质量与批次正反向追溯）
+
+def ensure_machine_serials(db: Session, order: SalesOrder) -> list[MachineSerial]:
+    """整机完工入库时，按台数自动生成出厂唯一序列号（SN）数字履历档案，冻结用料批次、供应商、外协与受控图纸版本。"""
+    existing = db.scalars(select(MachineSerial).where(MachineSerial.order_id == order.id).order_by(MachineSerial.id)).all()
+    if existing:
+        return existing
+
+    # 采集该订单所有过账领料批次与供应商来源
+    lot_records = []
+    picks = db.scalars(select(PickList).where(PickList.order_id == order.id, PickList.status == "POSTED")).all()
+    for pk in picks:
+        for ln in pk.lines:
+            for ent in json.loads(ln.lots or "[]"):
+                lot = db.get(StockLot, ent.get("lot_id"))
+                sup = db.get(Supplier, lot.supplier_id) if lot and lot.supplier_id else None
+                lot_records.append({
+                    "material_id": ln.material_id,
+                    "code": ln.material.code,
+                    "name": ln.material.name,
+                    "drawing_no": ln.material.drawing_no,
+                    "lot_id": lot.id if lot else ent.get("lot_id"),
+                    "lot_no": ent.get("lot_no", ""),
+                    "qty": ent.get("qty", 0),
+                    "supplier": sup.name if sup else (lot.source_type if lot else ""),
+                })
+
+    dwgs = [
+        {"drawing_no": d["drawing_no"], "material": d["material"], "version": d["version"]}
+        for d in required_drawings(db, "SALES_ORDER", order.id)
+    ]
+    wos = [
+        {"wo_no": w.wo_no, "code": w.material.code, "name": w.material.name, "done_qty": float(w.done_qty)}
+        for w in db.scalars(select(WorkOrder).where(WorkOrder.order_id == order.id)).all()
+    ]
+    genealogy = {"lots": lot_records, "drawings": dwgs, "work_orders": wos}
+
+    from datetime import timedelta
+    count = max(int(D(order.qty)), 1)
+    created = []
+    for idx in range(1, count + 1):
+        sn_code = f"SN-{order.product.code.replace('CP-', '')}-{order.order_no[-6:]}-{idx:02d}"
+        if db.scalar(select(MachineSerial).where(MachineSerial.sn_code == sn_code)):
+            sn_code = f"{sn_code}-{order.id}"
+        ms = MachineSerial(
+            sn_code=sn_code,
+            order_id=order.id,
+            product_id=order.product_id,
+            customer=order.customer,
+            status="SHIPPED" if order.status == OrderStatus.SHIPPED else "IN_STOCK",
+            manufactured_date=date.today(),
+            warranty_until=date.today() + timedelta(days=365),
+            genealogy_json=json.dumps(genealogy, ensure_ascii=False),
+        )
+        db.add(ms)
+        created.append(ms)
+    db.flush()
+    return created
+
+
+def list_machine_serials(db: Session, keyword: str = "", lot_no: str = "") -> list[dict]:
+    """正向查序列号（输入 SN 查全套零件批次/图纸版本）+ 反向批次召回追溯（输入问题批次号 lot_no 查装在了哪几台出厂整机上）。"""
+    q = select(MachineSerial).order_by(MachineSerial.id.desc())
+    rows = db.scalars(q).all()
+    out = []
+    for ms in rows:
+        gen = json.loads(ms.genealogy_json or "{}")
+        if keyword:
+            kw = keyword.strip().upper()
+            if kw not in ms.sn_code.upper() and kw not in ms.customer.upper() and kw not in ms.order.order_no.upper():
+                continue
+        if lot_no:
+            ln_kw = lot_no.strip().upper()
+            if not any(ln_kw in str(x.get("lot_no", "")).upper() or ln_kw in str(x.get("code", "")).upper()
+                       for x in gen.get("lots", [])):
+                continue
+        out.append({
+            "id": ms.id,
+            "sn_code": ms.sn_code,
+            "order_id": ms.order_id,
+            "order_no": ms.order.order_no,
+            "product": f"{ms.product.code} {ms.product.name}",
+            "customer": ms.customer,
+            "status": ms.status,
+            "manufactured_date": ms.manufactured_date,
+            "warranty_until": ms.warranty_until,
+            "lot_count": len(gen.get("lots", [])),
+            "drawing_count": len(gen.get("drawings", [])),
+            "genealogy": gen,
+        })
+    return out
+
+
+def serial_genealogy_detail(db: Session, sn_id: int) -> dict:
+    ms = get_or_404(db, MachineSerial, sn_id, "整机序列号档案")
+    gen = json.loads(ms.genealogy_json or "{}")
+    return {
+        "barcode": f"BC:SN:{ms.id}:{ms.sn_code}",
+        "doc_type": "MACHINE_SERIAL",
+        "id": ms.id,
+        "no": ms.sn_code,
+        "sn_code": ms.sn_code,
+        "title": f"一机一档出厂数字履历 · {ms.sn_code}",
+        "order_no": ms.order.order_no,
+        "customer": ms.customer,
+        "material": f"{ms.product.code} {ms.product.name}",
+        "status": ms.status,
+        "manufactured_date": ms.manufactured_date,
+        "warranty_until": ms.warranty_until,
+        "hold_alert": False,
+        "genealogy": gen,
+    }
+
+
+# ------------------------------------------------------------------ 12. V3.0 自定义字段引擎 (Custom Fields)
+
+def list_custom_fields(db: Session, entity_type: str = "") -> list[dict]:
+    q = select(CustomFieldDef).where(CustomFieldDef.is_active.is_(True))
+    if entity_type:
+        q = q.where(CustomFieldDef.entity_type == entity_type.upper())
+    return [
+        {
+            "id": f.id, "entity_type": f.entity_type, "field_key": f.field_key,
+            "field_label": f.field_label, "field_type": f.field_type,
+            "options": [x.strip() for x in f.options.split(",") if x.strip()],
+            "required": f.required,
+        }
+        for f in db.scalars(q.order_by(CustomFieldDef.id)).all()
+    ]
+
+
+def save_custom_field(db: Session, user: User, data: dict) -> dict:
+    et = str(data.get("entity_type") or "").upper()
+    if et not in ("MATERIAL", "SALES_ORDER", "WORK_ORDER"):
+        raise BizError("自定义字段目标实体必须是 MATERIAL / SALES_ORDER / WORK_ORDER")
+    fk = str(data.get("field_key") or "").strip()
+    fl = str(data.get("field_label") or "").strip()
+    if not fk or not fl:
+        raise BizError("字段英文键名和中文名称必填")
+    row = db.scalar(select(CustomFieldDef).where(CustomFieldDef.entity_type == et, CustomFieldDef.field_key == fk))
+    if row is None:
+        row = CustomFieldDef(entity_type=et, field_key=fk, field_label=fl)
+        db.add(row)
+    row.field_label = fl
+    row.field_type = str(data.get("field_type") or "TEXT").upper()
+    row.options = str(data.get("options") or "")
+    row.required = bool(data.get("required"))
+    row.is_active = True
+    db.flush()
+    audit(db, user.id, "CUSTOM_FIELD", "CustomFieldDef", row.id, {"entity_type": et, "field_key": fk})
+    return list_custom_fields(db, et)[-1]
+
 

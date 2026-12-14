@@ -426,8 +426,8 @@ def to_requisition(material_ids: list[int] | None = None, db: Session = Depends(
 
 # ---------------------------------------------------------------- 领料
 @router.get("/orders/{oid}/pick-plan")
-def pick_plan(oid: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
-    return osvc.pick_plan(db, get_or_404(db, SalesOrder, oid, "订单"))
+def pick_plan(oid: int, stage: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
+    return osvc.pick_plan(db, get_or_404(db, SalesOrder, oid, "订单"), stage=stage)
 
 
 @router.post("/picks")

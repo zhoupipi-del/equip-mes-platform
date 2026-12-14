@@ -27,6 +27,7 @@ export const NAV = [
     { path: '/work-orders', name: 'WorkOrders', title: '自制任务', icon: 'SetUp' },
     { path: '/shop-terminal', name: 'ShopTerminal', title: '扫码报工终端', icon: 'Cpu' },
     { path: '/shipments', name: 'Shipments', title: '发货计划', icon: 'Promotion' },
+    { path: '/serials', name: 'SerialArchive', title: '一机一档追溯', icon: 'Postcard' },
     { path: '/board-admin', name: 'BoardAdmin', title: '看板与周计划', icon: 'Monitor' },
   ] },
   { group: '技术与基础数据', items: [
@@ -51,6 +52,7 @@ const routes = [
   { path: '/board/workshop', name: 'BoardWorkshop', component: v('BoardWorkshop'), meta: { public: true } },
   { path: '/board/weekly', name: 'BoardWeekly', component: v('BoardWeekly'), meta: { public: true } },
   { path: '/portal/:token', name: 'Portal', component: v('Portal'), meta: { public: true } },
+  { path: '/m/scan', name: 'MobileScan', component: v('MobileScan'), meta: { bare: true, title: '移动扫码终端' } },
   {
     path: '/', component: () => import('./layout/Layout.vue'),
     children: [

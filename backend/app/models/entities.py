@@ -141,6 +141,7 @@ class Material(Base, TimestampMixin):
     default_supplier_id: Mapped[Optional[int]] = mapped_column(ForeignKey("md_supplier.id"))
     batch_managed: Mapped[bool] = mapped_column(Boolean, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    ext_json: Mapped[str] = mapped_column(Text, default="{}")  # V3.0 平台自定义扩展字段（如材质牌号、煤安证号等）
 
 
 class Warehouse(Base, TimestampMixin):
@@ -186,6 +187,7 @@ class BomLine(Base):
     child_id: Mapped[int] = mapped_column(ForeignKey("md_material.id"))
     qty_per: Mapped[Decimal] = mapped_column(QTY)
     scrap_rate: Mapped[Decimal] = mapped_column(QTY, default=ZERO)  # 损耗率 0.05 = 5%
+    stage: Mapped[str] = mapped_column(String(40), default="")      # V1.5 装配件工位/阶段分组（如底盘组、液压组、电控组）
     remark: Mapped[str] = mapped_column(String(200), default="")
     bom: Mapped[Bom] = relationship(back_populates="lines")
     child: Mapped[Material] = relationship()
@@ -276,6 +278,7 @@ class SalesOrder(Base, TimestampMixin):
     kit_rate: Mapped[Decimal] = mapped_column(QTY, default=ZERO)  # 齐套率 0~1
     kit_ready_date: Mapped[Optional[date]] = mapped_column(Date)  # 预计齐套日
     kit_calc_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    ext_json: Mapped[str] = mapped_column(Text, default="{}")     # V3.0 订单自定义扩展字段（如井下巷道断面、工作电压等）
     product: Mapped[Material] = relationship(foreign_keys=[product_id])
 
 
@@ -464,6 +467,7 @@ class WorkOrder(Base, TimestampMixin):
     order_id: Mapped[Optional[int]] = mapped_column(ForeignKey("so_order.id"))
     owner: Mapped[str] = mapped_column(String(50), default="")
     remark: Mapped[str] = mapped_column(Text, default="")
+    ext_json: Mapped[str] = mapped_column(Text, default="{}")     # V3.0 工单自定义扩展字段
     bom_snapshot: Mapped[Optional[str]] = mapped_column(Text)  # 建单时冻结的批准 BOM（JSON [[子件, 含损耗用量]]）：领料/报工/需求都读它
     material: Mapped[Material] = relationship()
     order: Mapped[Optional[SalesOrder]] = relationship(foreign_keys=[order_id])
@@ -562,6 +566,9 @@ class StockTxn(Base):
     customer: Mapped[str] = mapped_column(String(100), default="")  # 备件销售客户
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sys_user.id"))
     remark: Mapped[str] = mapped_column(String(300), default="")
+    erp_sync_status: Mapped[str] = mapped_column(String(12), default="PENDING")  # V2.0 ERP同步状态：PENDING / SYNCED
+    erp_voucher_no: Mapped[str] = mapped_column(String(40), default="")
+    erp_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
     material: Mapped[Material] = relationship()
     warehouse: Mapped[Warehouse] = relationship()
@@ -712,3 +719,35 @@ class AssemblyNote(Base, TimestampMixin):
     content: Mapped[str] = mapped_column(String(300))
     level: Mapped[str] = mapped_column(String(10), default="INFO")  # INFO / IMPORTANT
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class MachineSerial(Base, TimestampMixin):
+    """V2.0 一机一档（出厂整机序列号 SN 数字履历档案）：记录整机用料批次、外协来源、图纸版本快照与保修期。"""
+    __tablename__ = "dl_machine_serial"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sn_code: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("so_order.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("md_material.id"))
+    customer: Mapped[str] = mapped_column(String(100), default="")
+    status: Mapped[str] = mapped_column(String(16), default="IN_STOCK")  # IN_STOCK / SHIPPED / IN_SERVICE
+    manufactured_date: Mapped[date] = mapped_column(Date, default=date.today)
+    warranty_until: Mapped[Optional[date]] = mapped_column(Date)
+    genealogy_json: Mapped[str] = mapped_column(Text, default="{}")  # 冻结的用料批次、供应商、受控图纸版本全谱系
+    remark: Mapped[str] = mapped_column(String(300), default="")
+    order: Mapped[SalesOrder] = relationship()
+    product: Mapped[Material] = relationship()
+
+
+class CustomFieldDef(Base, TimestampMixin):
+    """V3.0 平台自定义字段定义表：支持不同工厂为物料、订单、工单动态扩展行业属性。"""
+    __tablename__ = "sys_custom_field"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(20), index=True)  # MATERIAL / SALES_ORDER / WORK_ORDER
+    field_key: Mapped[str] = mapped_column(String(40))
+    field_label: Mapped[str] = mapped_column(String(60))
+    field_type: Mapped[str] = mapped_column(String(16), default="TEXT")  # TEXT / NUMBER / DATE / SELECT
+    options: Mapped[str] = mapped_column(String(300), default="")       # 逗号分隔下拉项
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    __table_args__ = (UniqueConstraint("entity_type", "field_key"),)
+

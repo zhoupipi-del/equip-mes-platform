@@ -18,18 +18,32 @@
         <el-table-column label="发出" width="100"><template #default="{ row }"><span class="num">{{ day(row.sent_date) }}</span></template></el-table-column>
         <el-table-column label="预计回厂" width="120"><template #default="{ row }"><span class="num">{{ day(row.expected_return) }}</span><div class="small muted">{{ relDay(row.expected_return) }}</div></template></el-table-column>
         <el-table-column label="状态" width="110"><template #default="{ row }"><StatusTag :map="OS_STATUS" :value="row.status" /><div class="small muted">{{ row.supply_mode === 'CONSIGNED' ? '本厂供料' : '包工包料' }}</div></template></el-table-column>
-        <el-table-column width="170">
+        <el-table-column width="200">
           <template #default="{ row }">
             <template v-if="row.status === 'PLANNED'">
               <el-button link size="small" @click="dwg(row)">确认图纸</el-button>
               <el-button v-if="row.supply_mode === 'CONSIGNED'" link size="small" @click="pickRaw(row)">领料给外协</el-button>
               <el-button link size="small" type="primary" @click="send(row)">发出</el-button>
             </template>
-            <el-date-picker v-if="['SENT', 'PARTIAL'].includes(row.status)" v-model="row._d" size="small" value-format="YYYY-MM-DD" placeholder="改回厂日" style="width: 120px" @change="(v) => upd(row, v)" />
+            <el-date-picker v-if="['SENT', 'PARTIAL'].includes(row.status)" v-model="row._d" size="small" value-format="YYYY-MM-DD" placeholder="改回厂日" style="width: 115px" @change="(v) => upd(row, v)" />
+            <el-button v-if="row.arrived_qty > 0 && auth.can('BUYER', 'PLANNER')" link size="small" type="warning" @click="openRev(row)">红字冲销</el-button>
           </template>
         </el-table-column>
       </el-table>
     </div>
+
+    <el-dialog v-model="revOpen" title="外协回厂行级红字冲销" width="540px">
+      <div v-if="revImp">
+        <el-table :data="revImp.items" size="small">
+          <el-table-column prop="type" label="关联单据/批次" width="120" />
+          <el-table-column prop="no" label="单号/批次号" />
+          <el-table-column prop="qty" label="数量" width="90" align="right" />
+        </el-table>
+        <el-alert v-for="(b, idx) in revImp.blockers" :key="idx" type="error" :closable="false" :title="b" style="margin-top:8px" />
+        <el-input v-if="revImp.can_reverse" v-model="revReason" placeholder="填写红字冲销原因（必填）" style="margin-top: 10px" />
+      </div>
+      <template #footer><el-button v-if="revImp?.can_reverse" type="danger" :disabled="!revReason" @click="doRev">确认冲销回厂记录</el-button></template>
+    </el-dialog>
 
     <el-dialog v-model="open" title="新建外协单" width="480px">
       <el-form label-width="80px">
@@ -99,6 +113,20 @@ async function confirmDwg() {
   await post('/drawings-confirm', { ref_type: 'OUTSOURCE', ref_id: cur.id, version_ids: dwgList.value.filter((d) => !d.missing).map((d) => d.version_id) })
   dwgOpen.value = false
   ElMessage.success('已确认')
+}
+const revOpen = ref(false)
+const revImp = ref(null)
+const revReason = ref('')
+async function openRev(row) {
+  revImp.value = await get(`/outsource/${row.id}/impact`)
+  revReason.value = ''
+  revOpen.value = true
+}
+async function doRev() {
+  await post(`/outsource/${revImp.value.os_id}/reverse`, { reason: revReason.value })
+  ElMessage.success('外协回厂记录已红字冲销')
+  revOpen.value = false
+  load()
 }
 onMounted(async () => {
   orderOpts.value = await get('/orders/options')

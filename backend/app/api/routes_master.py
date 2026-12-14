@@ -140,11 +140,16 @@ def materials(keyword: str = "", type: str = "", is_common: bool | None = None, 
 
 @router.post("/materials")
 def create_material(body: S.MaterialIn, db: Session = Depends(get_db), u: User = Depends(require(Role.TECH, Role.PLANNER))):
+    import json
     if body.type not in MaterialType.ALL:
         raise BizError("物料类型无效")
     if db.scalar(select(Material).where(Material.code == body.code)):
         raise BizError("物料编码已存在")
-    m = Material(**body.model_dump())
+    data = body.model_dump()
+    ext = data.pop("ext", None)
+    m = Material(**data)
+    if ext is not None:
+        m.ext_json = json.dumps(ext, ensure_ascii=False)
     db.add(m)
     db.flush()
     audit(db, u.id, "CREATE", "Material", m.id, body.code)
@@ -155,12 +160,16 @@ def create_material(body: S.MaterialIn, db: Session = Depends(get_db), u: User =
 @router.put("/materials/{mid}")
 def update_material(mid: int, body: S.MaterialIn, db: Session = Depends(get_db),
                     u: User = Depends(require(Role.TECH, Role.PLANNER, Role.WAREHOUSE))):
+    import json
     m = get_or_404(db, Material, mid, "物料")
     data = body.model_dump()
+    ext = data.pop("ext", None)
     if data["drawing_no"] != m.drawing_no:
         raise BizError("修改图号请使用【图纸 → 技改换图号】，以便同步 BOM 与在途单据")
     for k, v in data.items():
         setattr(m, k, v)
+    if ext is not None:
+        m.ext_json = json.dumps(ext, ensure_ascii=False)
     audit(db, u.id, "EDIT", "Material", m.id, body.code)
     commit_recalc(db)
     return serial.material(m)

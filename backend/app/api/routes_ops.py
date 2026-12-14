@@ -431,6 +431,71 @@ def platform_analytics(db: Session = Depends(get_db), _: User = Depends(current_
     return analytics_summary(db)
 
 
+@router.get("/platform/unpegged-supplies")
+def platform_unpegged(material_id: int | None = None, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import unpegged_supplies
+    return unpegged_supplies(db, material_id)
+
+
+@router.post("/platform/peg-supply")
+def platform_peg(body: S.PegSupplyIn, db: Session = Depends(get_db), u: User = Depends(require(Role.PLANNER, Role.BUYER))):
+    from ..services.platform import peg_supply_to_order
+    res = peg_supply_to_order(db, u, body.supply_type, body.supply_id, body.order_id)
+    commit_recalc(db)
+    return res
+
+
+@router.get("/platform/settlements")
+def platform_settlements(db: Session = Depends(get_db), _: User = Depends(require(Role.ADMIN, Role.MANAGER, Role.BUYER))):
+    from ..services.platform import settlement_statements
+    return settlement_statements(db)
+
+
+@router.get("/platform/serials")
+def platform_serials(keyword: str = "", lot_no: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import list_machine_serials
+    return list_machine_serials(db, keyword, lot_no)
+
+
+@router.get("/platform/serials/{sn_id}")
+def platform_serial_detail(sn_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import serial_genealogy_detail
+    return serial_genealogy_detail(db, sn_id)
+
+
+@router.post("/platform/erp-vouchers/sync")
+def platform_erp_sync(txn_ids: list[int] | None = None, db: Session = Depends(get_db), u: User = Depends(require(Role.ADMIN, Role.MANAGER))):
+    from ..services.platform import mark_erp_vouchers_synced
+    res = mark_erp_vouchers_synced(db, u, txn_ids)
+    db.commit()
+    return res
+
+
+@router.get("/platform/erp-vouchers/export")
+def platform_erp_export(only_pending: bool = False, db: Session = Depends(get_db), _: User = Depends(require(Role.ADMIN, Role.MANAGER, Role.WAREHOUSE))):
+    from urllib.parse import quote
+    from ..services.platform import export_erp_vouchers_excel
+    return Response(
+        export_erp_vouchers_excel(db, only_pending),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote('ERP标准出入库凭证')}.xlsx"},
+    )
+
+
+@router.get("/platform/custom-fields")
+def platform_custom_fields(entity_type: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import list_custom_fields
+    return list_custom_fields(db, entity_type)
+
+
+@router.post("/platform/custom-fields")
+def platform_save_custom_field(body: S.CustomFieldIn, db: Session = Depends(get_db), u: User = Depends(require(Role.ADMIN))):
+    from ..services.platform import save_custom_field
+    res = save_custom_field(db, u, body.model_dump())
+    db.commit()
+    return res
+
+
 # ---------------------------------------------------------------- Excel 导入
 @router.get("/import/{kind}/template")
 def import_template(kind: str, _: User = Depends(current_user)):

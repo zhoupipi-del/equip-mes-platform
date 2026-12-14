@@ -282,6 +282,11 @@ def run() -> None:
     db.get(SalesOrder, o5.id).status = "ASSEMBLING"
     db.get(SalesOrder, o5.id).progress = 35
     db.commit()
+    from .services.platform import ensure_machine_serials, save_custom_field
+    ensure_machine_serials(db, o5)
+    save_custom_field(db, users["admin"], {"entity_type": "MATERIAL", "field_key": "heat_treat", "field_label": "热处理标准", "field_type": "TEXT"})
+    save_custom_field(db, users["admin"], {"entity_type": "SALES_ORDER", "field_key": "tunnel_size", "field_label": "井下巷道断面", "field_type": "TEXT"})
+    db.commit()
 
     # ---------------------------------------------------------- 看板内容
     db.add_all([

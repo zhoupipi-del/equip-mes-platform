@@ -2,7 +2,10 @@
   <div class="page">
     <div class="page-head">
       <div><h1>经营与制造效能分析</h1><p>汇总在制订单材料与外协成本偏差、车间各工位定额/实耗工时达成率、以及供应商交期准时率与来料合格率绩效卡。</p></div>
-      <div class="toolbar"><el-button @click="load" :loading="loading">刷新数据</el-button></div>
+      <div class="toolbar">
+        <el-button size="small" @click="openSettle">外协/工时对账结算单</el-button>
+        <el-button @click="load" :loading="loading">刷新数据</el-button>
+      </div>
     </div>
 
     <div class="panel" v-if="data">
@@ -41,6 +44,25 @@
         </el-table>
       </div>
     </div>
+    <el-dialog v-model="settleOpen" title="外协加工费与车间计件工时结算单" width="760px">
+      <div v-if="settle">
+        <h3 style="margin:0 0 8px">1. 外协厂商加工费对账汇总</h3>
+        <el-table :data="settle.outsource_settlements" size="small">
+          <el-table-column prop="supplier" label="外协厂商" min-width="160" />
+          <el-table-column prop="order_count" label="结案单数" width="90" align="right" />
+          <el-table-column prop="received_qty" label="合格回厂数" width="110" align="right" />
+          <el-table-column label="应付加工费(¥)" width="130" align="right"><template #default="{ row }"><b class="num">¥{{ num(row.payable_amount, 2) }}</b></template></el-table-column>
+        </el-table>
+        <h3 style="margin:16px 0 8px">2. 车间班组/工人计件与实耗工时统计</h3>
+        <el-table :data="settle.worker_piecework" size="small">
+          <el-table-column prop="worker" label="操作工/班组" min-width="140" />
+          <el-table-column prop="op_count" label="完工工序数" width="100" align="right" />
+          <el-table-column prop="done_qty" label="累计完工数" width="110" align="right" />
+          <el-table-column prop="std_hours" label="定额工时(h)" width="110" align="right" />
+          <el-table-column prop="actual_hours" label="实耗工时(h)" width="110" align="right" />
+        </el-table>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -60,6 +82,12 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+const settleOpen = ref(false)
+const settle = ref(null)
+async function openSettle() {
+  settle.value = await get('/platform/settlements')
+  settleOpen.value = true
 }
 
 onMounted(load)
