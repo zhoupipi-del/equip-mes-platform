@@ -36,6 +36,7 @@
           </div>
         </div>
         <div class="right">
+          <el-button text @click="guideOpen = true"><el-icon><QuestionFilled /></el-icon>岗位指南</el-button>
           <el-button v-if="aiEnabled" text @click="aiOpen = true"><el-icon><MagicStick /></el-icon>AI 助手</el-button>
           <a href="/board/workshop?key=" class="screen" @click.prevent="openBoard">车间大屏</a>
           <el-dropdown @command="onUser">
@@ -73,6 +74,16 @@
         <el-form-item label="新密码"><el-input v-model="pwd.new_password" type="password" show-password placeholder="至少 6 位" /></el-form-item>
       </el-form>
       <template #footer><el-button type="primary" @click="savePwd">保存</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="guideOpen" title="本岗位 4 步快速操作指南" width="580px">
+      <div v-for="g in roleGuides" :key="g.role" style="margin-bottom: 14px">
+        <h4 style="margin: 0 0 8px; color: var(--primary)">{{ g.title }}</h4>
+        <el-steps :active="4" simple>
+          <el-step v-for="(s, idx) in g.steps" :key="idx" :title="s" />
+        </el-steps>
+      </div>
+      <p class="muted small" style="margin-top: 8px">提示：手机或车间 PDA 可直接访问 <code>/m/scan</code> 进入全屏移动扫码工作台。</p>
     </el-dialog>
   </div>
 </template>
@@ -121,6 +132,20 @@ async function savePwd() {
 }
 
 const aiEnabled = ref(false)
+const guideOpen = ref(false)
+const ROLE_GUIDE_MAP = {
+  WAREHOUSE: { title: '仓库岗位（收 / 检 / 领 / 盘）', steps: ['到货登记(幂等)', '扫码/按BOM领料', '先进先出过账', '打印70×50标签'] },
+  WORKSHOP: { title: '车间岗位（图 / 领 / 报 / 终）', steps: ['扫码核对受控图', '工序开工报工', '按BOM领料装配', '整机完工入库'] },
+  BUYER: { title: '采购岗位（请 / 采 / 跟 / 冲）', steps: ['缺料转请购单', '生成/审批采购单', '发供应商门户跟单', '行级红字冲销'] },
+  PLANNER: { title: '计划岗位（下 / 齐 / 调 / 排）', steps: ['下达锁定BOM', '齐套缺料预演', '急单调料申请', '派发自制/外协'] },
+  QUALITY: { title: '质检岗位（检 / 异 / 复 / 闭）', steps: ['到货检验判定', '发起/审核来料异常', '跟踪退换/让步', '复检合格入库'] },
+  TECH: { title: '技术岗位（B / 图 / 变 / 派）', steps: ['维护多级BOM', '发布受控图纸', 'ECN版本对比', '非标订单BOM派生'] },
+  ADMIN: { title: '系统管理员（配 / 权 / 导 / 审）', steps: ['选行业预设模板', '配置自定义字段', '配置ERP/Webhook', '监控审计日志'] },
+}
+const roleGuides = computed(() => {
+  const list = auth.roles.map((r) => ({ role: r, ...(ROLE_GUIDE_MAP[r] || { title: r, steps: ['查看工作台', '处理待办预警', '执行业务单据', '核对报表记录'] }) }))
+  return list.length ? list : [ROLE_GUIDE_MAP.ADMIN]
+})
 const aiOpen = ref(false)
 const aiBusy = ref(false)
 const aiText = ref('')

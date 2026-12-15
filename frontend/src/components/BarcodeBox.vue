@@ -1,5 +1,5 @@
 <template>
-  <div class="bc-wrap">
+  <div class="bc-wrap" ref="wrapRef">
     <svg :width="size" :height="size" :viewBox="`0 0 ${grid} ${grid}`" class="qr-svg" aria-label="matrix-code">
       <rect width="100%" height="100%" fill="#fff" />
       <rect v-for="(c, idx) in cells" :key="idx" :x="c.x" :y="c.y" width="1" height="1" fill="#111" />
@@ -10,19 +10,37 @@
       </svg>
       <div class="bc-txt">{{ value }}</div>
       <div v-if="label" class="bc-lbl">{{ label }}</div>
+      <button v-if="printable" type="button" class="bc-print-btn" @click="printThermal">打印 70×50 标签</button>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 const props = defineProps({
   value: { type: String, required: true },
   label: { type: String, default: '' },
   size: { type: Number, default: 76 },
   barWidth: { type: Number, default: 150 },
+  printable: { type: Boolean, default: true },
 })
+const wrapRef = ref(null)
+
+function printThermal() {
+  const el = wrapRef.value
+  if (!el) return
+  const qrSvg = el.querySelector('.qr-svg')?.outerHTML || ''
+  const barSvg = el.querySelector('.bar-svg')?.outerHTML || ''
+  const win = window.open('', '_blank', 'width=420,height=320')
+  if (!win) return
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>热敏标签 ${props.value}</title>
+  <style>@page{size:70mm 50mm;margin:2mm;}body{margin:0;font-family:sans-serif;display:flex;flex-direction:column;justify-content:space-between;width:66mm;height:46mm;padding:2mm;box-sizing:border-box;border:1px solid #000;}
+  .top{display:flex;gap:8px;align-items:center;}.code{font-size:11px;font-weight:700;word-break:break-all;}.lbl{font-size:10px;color:#333;margin-top:2px;}.bot{display:flex;flex-direction:column;align-items:center;}</style></head>
+  <body><div class="top">${qrSvg}<div><div class="code">${props.value}</div><div class="lbl">${props.label || 'Equip-MES 制造协同'}</div></div></div>
+  <div class="bot">${barSvg}</div><script>window.onload=()=>{window.print();window.close()}<\/script></body></html>`)
+  win.document.close()
+}
 
 const grid = 21
 
@@ -86,4 +104,6 @@ const bars = computed(() => {
 .bc-meta { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .bc-txt { font-family: var(--num); font-size: 12px; font-weight: 700; letter-spacing: 0.05em; color: #111; }
 .bc-lbl { font-size: 11px; color: #555; }
+.bc-print-btn { margin-top: 3px; font-size: 11px; padding: 2px 7px; border: 1px solid #c0c4cc; background: #f5f7fa; border-radius: 3px; cursor: pointer; color: #303133; }
+.bc-print-btn:hover { background: #ecf5ff; border-color: #409eff; color: #409eff; }
 </style>

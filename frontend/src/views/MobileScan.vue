@@ -7,9 +7,13 @@
 
     <div class="m-body">
       <div class="m-card">
-        <el-input v-model="code" size="large" clearable placeholder="扫描或输入工单/订单/批次/SN条码" @keyup.enter="doScan">
-          <template #append><el-button type="primary" :loading="loading" @click="doScan">识别</el-button></template>
-        </el-input>
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <el-input v-model="code" size="large" clearable placeholder="扫描或输入工单/订单/批次/SN条码" @keyup.enter="doScan">
+            <template #append><el-button type="primary" :loading="loading" @click="doScan">识别</el-button></template>
+          </el-input>
+          <el-button size="large" :type="camOn ? 'danger' : 'success'" @click="toggleCam">{{ camOn ? '关闭' : '摄像头' }}</el-button>
+        </div>
+        <div v-show="camOn" id="qr-reader" class="qr-box"></div>
         <div class="m-chips" v-if="quickWos.length">
           <span v-for="w in quickWos" :key="w.id" class="chip" @click="code = w.wo_no; doScan()">{{ w.wo_no }}</span>
         </div>
@@ -60,8 +64,9 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Html5Qrcode } from 'html5-qrcode'
 import { get, post } from '../api'
 import { useAuth } from '../store'
 import BarcodeBox from '../components/BarcodeBox.vue'
@@ -72,6 +77,43 @@ const code = ref('')
 const loading = ref(false)
 const card = ref(null)
 const quickWos = ref([])
+const camOn = ref(false)
+let scanner = null
+
+async function toggleCam() {
+  if (camOn.value) {
+    await stopCam()
+    return
+  }
+  camOn.value = true
+  try {
+    scanner = new Html5Qrcode('qr-reader')
+    await scanner.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 220, height: 220 } },
+      async (decodedText) => {
+        code.value = decodedText
+        await stopCam()
+        await doScan()
+      },
+      () => {},
+    )
+  } catch (e) {
+    camOn.value = false
+    ElMessage.warning('无法打开摄像头（请确认 HTTPS 或授予相机权限），可直接使用扫码枪或手动输入')
+  }
+}
+
+async function stopCam() {
+  camOn.value = false
+  if (scanner) {
+    try { await scanner.stop() } catch {}
+    try { scanner.clear() } catch {}
+    scanner = null
+  }
+}
+
+onBeforeUnmount(stopCam)
 
 async function doScan() {
   if (!code.value.trim()) return
@@ -119,4 +161,5 @@ onMounted(async () => {
 .op-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .op-item { display: flex; justify-content: space-between; align-items: center; padding: 10px; border: 1px solid #e5e9ef; border-radius: 4px; }
 .op-item.DONE { background: #f4fbf7; border-color: #c6e9d4; }
+.qr-box { width: 100%; max-width: 340px; margin: 0 auto 10px; border-radius: 6px; overflow: hidden; }
 </style>
