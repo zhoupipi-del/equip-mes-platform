@@ -751,3 +751,18 @@ class CustomFieldDef(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     __table_args__ = (UniqueConstraint("entity_type", "field_key"),)
 
+
+class RfqQuote(Base, TimestampMixin):
+    """里程碑 B：多供应商询报价（RFQ）与比价定标。"""
+    __tablename__ = "pu_rfq_quote"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    req_line_id: Mapped[int] = mapped_column(ForeignKey("pu_requisition_line.id", ondelete="CASCADE"), index=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("md_supplier.id"))
+    quoted_price: Mapped[Decimal] = mapped_column(MONEY, default=ZERO)
+    lead_days: Mapped[int] = mapped_column(Integer, default=7)
+    status: Mapped[str] = mapped_column(String(12), default="QUOTED")  # QUOTED / AWARDED / REJECTED
+    remark: Mapped[str] = mapped_column(String(200), default="")
+    supplier: Mapped[Supplier] = relationship()
+    req_line: Mapped[RequisitionLine] = relationship()
+
+

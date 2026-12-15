@@ -95,6 +95,28 @@ def cancel_req(rid: int, db: Session = Depends(get_db), u: User = Depends(requir
     return {"ok": True}
 
 
+@router.get("/requisition-lines/{lid}/quotes")
+def rfq_list(lid: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import list_rfq_quotes
+    return list_rfq_quotes(db, lid)
+
+
+@router.post("/requisition-lines/{lid}/quotes")
+def rfq_add(lid: int, body: S.RfqQuoteIn, db: Session = Depends(get_db), u: User = Depends(require(*BUY))):
+    from ..services.platform import add_rfq_quote
+    res = add_rfq_quote(db, u, lid, body.supplier_id, body.quoted_price, body.lead_days, body.remark)
+    db.commit()
+    return res
+
+
+@router.post("/rfq-quotes/{qid}/award")
+def rfq_award(qid: int, db: Session = Depends(get_db), u: User = Depends(require(*BUY, Role.MANAGER))):
+    from ..services.platform import award_rfq_quote
+    res = award_rfq_quote(db, u, qid)
+    db.commit()
+    return res
+
+
 # ---------------------------------------------------------------- 采购订单
 @router.get("/purchase-orders")
 def pos(keyword: str = "", supplier_id: int | None = None, status: str = "", material_id: int | None = None,

@@ -358,5 +358,38 @@ def test_v15_to_v30_pegging_outsource_reversal_serial_genealogy_and_custom_field
     assert any(x["field_key"] == "coal_safety_no" for x in cfs)
 
 
+def test_milestone_b_rfq_aps_gantt_and_smart_bom_import(client, H):
+    # 1. 多供应商 RFQ 询比价与定标
+    buy = client.get("/api/materials", params={"type": "BUY"}, headers=H["caigou"]).json()["items"][0]
+    req = client.post("/api/requisitions", headers=H["caigou"], json={
+        "remark": "RFQ测试", "lines": [{"material_id": buy["id"], "qty": 2}]
+    }).json()
+    lid = req["lines"][0]["id"]
+    sups = client.get("/api/suppliers", headers=H["caigou"]).json()
+    q1 = client.post(f"/api/requisition-lines/{lid}/quotes", headers=H["caigou"],
+                     json={"supplier_id": sups[0]["id"], "quoted_price": 1200, "lead_days": 5}).json()
+    q2 = client.post(f"/api/requisition-lines/{lid}/quotes", headers=H["caigou"],
+                     json={"supplier_id": sups[1]["id"], "quoted_price": 980, "lead_days": 7}).json()
+    quotes = client.get(f"/api/requisition-lines/{lid}/quotes", headers=H["caigou"]).json()
+    assert len(quotes) == 2 and any(q["id"] == q2["id"] and q["is_lowest"] for q in quotes)
+    award = client.post(f"/api/rfq-quotes/{q2['id']}/award", headers=H["caigou"]).json()
+    assert award["ok"] and award["price"] == 980.0
+
+    # 2. 轻量 APS 甘特图排产
+    gantt = client.get("/api/platform/aps-gantt", headers=H["jihua"]).json()
+    assert gantt["tasks"] and "overloads" in gantt
+
+    # 3. BOM 智能表头映射导入
+    fg = client.get("/api/materials", params={"type": "PRODUCT"}, headers=H["jishu"]).json()["items"][0]
+    smart_xlsx = _xlsx([["机型编码", "零件编码", "单台用量", "版本号"], [fg["code"], buy["code"], 3, "V-SMART"]])
+    r_dry = client.post("/api/import/boms-smart", params={"dry_run": True}, headers=H["jishu"],
+                        files={"file": ("sw_bom.xlsx", smart_xlsx)}).json()
+    assert r_dry["error_count"] == 0 and r_dry["used_map"]["parent"] == "机型编码"
+    r_ok = client.post("/api/import/boms-smart", params={"dry_run": False}, headers=H["jishu"],
+                       files={"file": ("sw_bom.xlsx", smart_xlsx)}).json()
+    assert r_ok["committed"] and r_ok["created"] >= 1
+
+
+
 
 

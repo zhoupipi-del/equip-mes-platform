@@ -434,3 +434,11 @@ class CustomFieldIn(BaseModel):
     required: bool = False
 
 
+class RfqQuoteIn(BaseModel):
+    supplier_id: int
+    quoted_price: Decimal = Field(gt=0)
+    lead_days: int = Field(default=7, ge=0)
+    remark: str = ""
+
+
+

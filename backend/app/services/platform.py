@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ..core.errors import BizError
 from ..models import (Arrival, Bom, BomLine, CustomFieldDef, Drawing, DrawingVersion, IncomingException,
                       MachineSerial, Material, MaterialType, OrderIssue, OrderStatus, OutsourceOrder,
-                      PickLine, PickList, PurchaseOrder, PurchaseOrderLine, RequisitionLine, Role,
+                      PickLine, PickList, PurchaseOrder, PurchaseOrderLine, RequisitionLine, RfqQuote, Role,
                       SalesOrder, Setting, ShipmentPlan, StockLot, StockTxn, Supplier, TxnType, User,
                       WorkOrder, WorkOrderOperation, ZERO, now)
 from .common import D, audit, dumps, get_or_404
@@ -1049,5 +1049,137 @@ def save_custom_field(db: Session, user: User, data: dict) -> dict:
     db.flush()
     audit(db, user.id, "CUSTOM_FIELD", "CustomFieldDef", row.id, {"entity_type": et, "field_key": fk})
     return list_custom_fields(db, et)[-1]
+
+
+# ------------------------------------------------------------------ 13. 里程碑 B：多供应商 RFQ 询比价与定标
+
+def add_rfq_quote(db: Session, user: User, req_line_id: int, supplier_id: int, quoted_price: Decimal,
+                  lead_days: int = 7, remark: str = "") -> dict:
+    ln = get_or_404(db, RequisitionLine, req_line_id, "请购行")
+    sup = get_or_404(db, Supplier, supplier_id, "供应商")
+    q = RfqQuote(req_line_id=ln.id, supplier_id=sup.id, quoted_price=D(quoted_price),
+                 lead_days=int(lead_days), remark=remark[:200])
+    db.add(q)
+    db.flush()
+    audit(db, user.id, "RFQ_QUOTE", "RfqQuote", q.id, {"supplier": sup.name, "price": quoted_price})
+    return {"id": q.id, "supplier": sup.name, "quoted_price": float(q.quoted_price), "lead_days": q.lead_days, "status": q.status}
+
+
+def list_rfq_quotes(db: Session, req_line_id: int) -> list[dict]:
+    rows = db.scalars(select(RfqQuote).where(RfqQuote.req_line_id == req_line_id).order_by(RfqQuote.quoted_price, RfqQuote.lead_days)).all()
+    best_price = min((D(r.quoted_price) for r in rows if D(r.quoted_price) > 0), default=ZERO)
+    return [
+        {
+            "id": r.id, "req_line_id": r.req_line_id, "supplier_id": r.supplier_id, "supplier": r.supplier.name,
+            "quoted_price": float(r.quoted_price), "lead_days": r.lead_days, "status": r.status,
+            "remark": r.remark, "is_lowest": best_price > 0 and D(r.quoted_price) == best_price,
+        }
+        for r in rows
+    ]
+
+
+def award_rfq_quote(db: Session, user: User, quote_id: int) -> dict:
+    """定标：选中最优报价，自动回写请购行的供应商与单价，并把同请购行其他报价标记为 REJECTED。"""
+    q = get_or_404(db, RfqQuote, quote_id, "报价记录")
+    ln = q.req_line
+    if ln.req.status not in ("DRAFT", "CONFIRMED"):
+        raise BizError("请购单已转采购，不能重新定标")
+    for peer in db.scalars(select(RfqQuote).where(RfqQuote.req_line_id == ln.id)).all():
+        peer.status = "AWARDED" if peer.id == q.id else "REJECTED"
+    ln.supplier_id = q.supplier_id
+    ln.price = D(q.quoted_price)
+    audit(db, user.id, "RFQ_AWARD", "RfqQuote", q.id, {"req_line_id": ln.id, "supplier": q.supplier.name, "price": q.quoted_price})
+    db.flush()
+    return {"ok": True, "supplier": q.supplier.name, "price": float(q.quoted_price)}
+
+
+# ------------------------------------------------------------------ 14. 里程碑 B：轻量 APS 工位有限产能甘特图
+
+def aps_gantt_schedule(db: Session, daily_capacity_hours: float = 16.0) -> dict:
+    """按自制工单工序与工位每日可用产能（默认 16h/天），生成车间 APS 负荷与排程甘特图数据。"""
+    wos = db.scalars(select(WorkOrder).where(WorkOrder.status.in_(["PLANNED", "STARTED"]))
+                     .order_by(WorkOrder.planned_finish, WorkOrder.id)).all()
+    tasks = []
+    ws_daily: dict[tuple[str, str], float] = {}
+    today = date.today()
+    for w in wos:
+        if not w.operations:
+            init_wo_operations(db, w.id)
+        start_d = w.planned_start or today
+        end_d = w.planned_finish or start_d
+        span_days = max((end_d - start_d).days + 1, 1)
+        total_std = sum((float(op.std_hours) for op in w.operations), 0.0) or 8.0
+        for op in w.operations:
+            ws_name = op.workstation or "通用工位"
+            hrs = float(op.std_hours or 2)
+            day_key = (ws_name, start_d.isoformat())
+            ws_daily[day_key] = ws_daily.get(day_key, 0.0) + hrs
+        tasks.append({
+            "wo_id": w.id, "wo_no": w.wo_no, "material": f"{w.material.code} {w.material.name}",
+            "order_no": w.order.order_no if w.order else "备库",
+            "status": w.status, "start": start_d.isoformat(), "end": end_d.isoformat(),
+            "days": span_days, "total_std_hours": round(total_std, 1),
+            "op_count": len(w.operations), "done_ops": sum(1 for op in w.operations if op.status == "DONE"),
+        })
+    overloads = [
+        {"workstation": ws, "date": d_str, "load_hours": round(hrs, 1), "capacity_hours": daily_capacity_hours}
+        for (ws, d_str), hrs in ws_daily.items() if hrs > daily_capacity_hours
+    ]
+    return {"daily_capacity_hours": daily_capacity_hours, "tasks": tasks, "overloads": overloads}
+
+
+# ------------------------------------------------------------------ 15. 里程碑 B：BOM 智能表头映射导入向导
+
+def smart_bom_import(db: Session, user: User, content: bytes, mapping: dict | None = None, dry_run: bool = True) -> dict:
+    """支持工程软件（SolidWorks/AutoCAD）导出的任意表头 Excel，自动推断或按 mapping 映射后导入 BOM。"""
+    import io
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except Exception as e:
+        raise BizError(f"无法读取 Excel：{e}") from e
+    ws = wb.active
+    it = ws.iter_rows(values_only=True)
+    headers = [str(h).strip() if h is not None else "" for h in next(it, [])]
+    if not headers:
+        raise BizError("Excel 表头为空")
+
+    def _guess(cands):
+        for h in headers:
+            if any(c in h for c in cands):
+                return h
+        return ""
+
+    auto_map = {
+        "parent": _guess(["父件", "机型", "装配体", "总成"]),
+        "child": _guess(["子件", "物料编码", "零件编码", "代号"]),
+        "qty": _guess(["用量", "数量", "单台"]),
+        "version": _guess(["版本"]),
+        "stage": _guess(["工位", "阶段", "分组"]),
+    }
+    col_map = {**auto_map, **(mapping or {})}
+    raw_rows = [r for r in it if r and any(v not in (None, "") for v in r)]
+    if dry_run and not (col_map.get("parent") and col_map.get("child") and col_map.get("qty")):
+        return {"headers": headers, "suggested_map": col_map, "preview_count": len(raw_rows), "committed": False}
+
+    # 转换为标准 BOM 模板结构并复用 importer
+    from openpyxl import Workbook
+    out_wb = Workbook()
+    out_ws = out_wb.active
+    out_ws.append(["父件编码", "版本", "子件编码", "单位用量", "损耗率", "生效"])
+    idx = {h: i for i, h in enumerate(headers)}
+    for r in raw_rows:
+        p = str(r[idx[col_map["parent"]]] or "").strip() if col_map["parent"] in idx else ""
+        c = str(r[idx[col_map["child"]]] or "").strip() if col_map["child"] in idx else ""
+        q = r[idx[col_map["qty"]]] if col_map["qty"] in idx else 1
+        v = str(r[idx[col_map["version"]]] or "V1").strip() if col_map.get("version") in idx else "V1"
+        if p and c:
+            out_ws.append([p, v or "V1", c, q or 1, 0, "是"])
+    buf = io.BytesIO()
+    out_wb.save(buf)
+    from . import importer
+    res = importer.run(db, user, "boms", buf.getvalue(), dry_run=dry_run)
+    return {**res, "headers": headers, "used_map": col_map}
+
 
 

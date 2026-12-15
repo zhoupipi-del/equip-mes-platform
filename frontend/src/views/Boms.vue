@@ -4,6 +4,7 @@
       <div><h1>BOM</h1><p>由技术统一维护。生效版本不可直接改，需复制为新版本修改后再生效；已下达订单仍按下达时的版本执行。</p></div>
       <div class="toolbar">
         <el-input v-model="kw" placeholder="机型 / 物料" clearable style="width: 200px" @change="load" />
+        <el-button v-if="auth.can('TECH')" @click="smartOpen = true">智能表头导入BOM</el-button>
         <el-button v-if="auth.can('TECH')" type="primary" @click="openNew">新建 BOM</el-button>
       </div>
     </div>
@@ -90,6 +91,20 @@
       </el-form>
       <template #footer><el-button type="primary" @click="saveNew">创建</el-button></template>
     </el-dialog>
+
+    <el-dialog v-model="smartOpen" title="BOM 智能表头映射清洗导入" width="520px">
+      <p class="small muted">支持直接上传 SolidWorks / AutoCAD 导出的任意表头 Excel，系统自动识别父件、子件、用量列。</p>
+      <input type="file" accept=".xlsx" @change="(e) => (smartFile = e.target.files[0])" />
+      <div v-if="smartRes" style="margin-top: 10px" class="small">
+        <div>已识别表头：{{ (smartRes.headers || []).join('、') }}</div>
+        <div v-if="smartRes.committed" class="ok">导入成功：新增 {{ smartRes.created }}，更新 {{ smartRes.updated }}</div>
+        <div v-else-if="smartRes.error_count" class="short">预检发现 {{ smartRes.error_count }} 个错误</div>
+      </div>
+      <template #footer>
+        <el-button :disabled="!smartFile" @click="runSmart(true)">预检识别</el-button>
+        <el-button type="primary" :disabled="!smartFile" @click="runSmart(false)">正式清洗导入</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -146,6 +161,15 @@ const newOpen = ref(false)
 const nf = ref({ material_id: null, version: 'V1' })
 async function saveNew() { b.value = await post('/boms', { ...nf.value, lines: [] }); newOpen.value = false; load() }
 function openNew() { nf.value = { material_id: null, version: 'V1' }; newOpen.value = true }
+const smartOpen = ref(false)
+const smartFile = ref(null)
+const smartRes = ref(null)
+async function runSmart(dry) {
+  const fd = new FormData(); fd.append('file', smartFile.value)
+  const { default: http } = await import('../api')
+  smartRes.value = await http.post('/import/boms-smart', fd, { params: { dry_run: dry } })
+  if (smartRes.value.committed) { ElMessage.success('智能清洗导入成功'); load() }
+}
 onMounted(load)
 onActivated(load)
 </script>

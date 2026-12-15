@@ -496,6 +496,27 @@ def platform_save_custom_field(body: S.CustomFieldIn, db: Session = Depends(get_
     return res
 
 
+@router.get("/platform/aps-gantt")
+def platform_aps_gantt(daily_capacity: float = 16.0, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    from ..services.platform import aps_gantt_schedule
+    res = aps_gantt_schedule(db, daily_capacity)
+    db.commit()
+    return res
+
+
+@router.post("/import/boms-smart")
+def import_boms_smart(dry_run: bool = True, parent_col: str = "", child_col: str = "", qty_col: str = "",
+                      version_col: str = "", file: UploadFile = File(...), db: Session = Depends(get_db),
+                      u: User = Depends(require(Role.ADMIN, Role.TECH))):
+    from ..services.platform import smart_bom_import
+    mapping = {k: v for k, v in {"parent": parent_col, "child": child_col, "qty": qty_col, "version": version_col}.items() if v}
+    res = smart_bom_import(db, u, file.file.read(), mapping or None, dry_run=dry_run)
+    if res.get("committed"):
+        kitting.recalc(db, commit=False)
+        db.commit()
+    return res
+
+
 # ---------------------------------------------------------------- Excel 导入
 @router.get("/import/{kind}/template")
 def import_template(kind: str, _: User = Depends(current_user)):
